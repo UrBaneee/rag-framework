@@ -1,0 +1,129 @@
+"""Question specification for the event benchmark and the numeric set. PROPOSAL, NOT FROZEN.
+
+Version ``0.1-proposal`` (V2 handoff 2.6 (b), 2.7 #3, #13, #16). One spec is
+the single source for the question wording (``question_templates.py``), the
+reference values on the clean and dirty tables (R4a-2) and the scorer
+(maeda-owner).
+
+No thresholds, slots or default values are set here: every choice is written
+out in the spec. ``tolerance`` is reserved for maeda-owner's T7-0 and must be
+null until T7-0 defines its form.
+
+Fixed definitions the fields refer to:
+
+* A month range is inclusive; a row belongs to a month by ``date[:7]``.
+* ``missing_values="exclude"``: rows whose measure is empty are dropped before
+  aggregating. They still count as rows for ``count_object="rows"``.
+* ``trimmed_mean``: sort the n remaining values, drop ``floor(n * s)`` at each
+  end (``s = trim_share_each_tail``, in exact decimal arithmetic), average the rest.
+* ``median`` of an even count: the mean of the two middle values.
+* Baseline (per region): the same statistic over the same calendar months in
+  each listed year, combined by ``combine``. Deviation = value / baseline - 1.
+  Whether the target year takes part is stated by listing it or not.
+* Localization: candidate cells are (region in scope) x (month in the range).
+  Rank by |deviation|; the sign gives the direction; an exact tie goes to the
+  earlier month, then to the region name first in alphabetical order.
+* ``rounding`` applies to the final numeric answer only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+SCHEMA_VERSION = "eventbench2.question_spec/0.1-proposal"
+FIRST_YEAR, LAST_YEAR = 2017, 2024  # the 8-year table
+Region = Literal["Central", "East", "North", "South", "West"]
+_MONTH = r"^20(1[7-9]|2[0-4])-(0[1-9]|1[0-2])$"
+
+
+class _Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+
+class MonthRange(_Strict):
+    start: str = Field(pattern=_MONTH)
+    end: str = Field(pattern=_MONTH)
+
+    @model_validator(mode="after")
+    def _ordered(self):
+        if self.end < self.start:
+            raise ValueError("month range ends before it starts")
+        return self
+
+
+class Baseline(_Strict):
+    years: list[int] = Field(min_length=1)
+    combine: Literal["mean", "median"]
+
+    @model_validator(mode="after")
+    def _years(self):
+        if self.years != sorted(set(self.years)) or not all(FIRST_YEAR <= y <= LAST_YEAR for y in self.years):
+            raise ValueError("baseline years must be sorted, unique and inside the table")
+        return self
+
+
+class Rounding(_Strict):
+    decimals: int = Field(ge=0, le=6)
+    mode: Literal["half_even", "half_up"]
+
+
+class QuestionSpec(_Strict):
+    schema_version: Literal["eventbench2.question_spec/0.1-proposal"]
+    spec_id: str = Field(pattern=r"^(dev|test)-(num|loc|att)-[0-9]{4}$")
+    language: Literal["en", "zh"]
+    kind: Literal["numeric", "localization", "attribution"]
+    measure: Literal["revenue", "units"] | None
+    aggregation: Literal["sum", "mean", "median", "trimmed_mean", "count"]
+    count_object: Literal["rows", "non_null_values"] | None
+    region: Region | None  # null = all regions
+    months: MonthRange
+    baseline: Baseline | None
+    missing_values: Literal["exclude", "not_applicable"]
+    trim_share_each_tail: float | None = Field(gt=0, lt=0.5)
+    rounding: Rounding | None
+    tolerance: None  # reserved for T7-0
+
+    @model_validator(mode="after")
+    def _consistent(self):
+        def need(condition: bool, message: str) -> None:
+            if not condition:
+                raise ValueError(message)
+
+        counting_rows = self.aggregation == "count" and self.count_object == "rows"
+        need((self.count_object is not None) == (self.aggregation == "count"),
+             "count_object is set exactly when aggregation is count")
+        need((self.measure is None) == counting_rows, "measure is null exactly when counting rows")
+        need((self.missing_values == "not_applicable") == counting_rows,
+             "missing_values is not_applicable exactly when counting rows")
+        need((self.trim_share_each_tail is not None) == (self.aggregation == "trimmed_mean"),
+             "trim_share_each_tail is set exactly when aggregation is trimmed_mean")
+        if self.kind == "numeric":
+            need(self.baseline is None, "numeric questions have no baseline")
+            need(self.rounding is not None, "numeric questions need rounding")
+            need(self.aggregation != "count" or self.rounding.decimals == 0, "a count has 0 decimals")
+        else:
+            need(self.baseline is not None, "localization and attribution need a baseline")
+            need(self.rounding is None, "the answer is not a number: rounding must be null")
+            need(self.aggregation in ("mean", "median", "trimmed_mean"), "use a per-row central statistic")
+            need(self.months.start[:4] == self.months.end[:4], "the target range stays inside one year")
+            need(any(y != int(self.months.start[:4]) for y in self.baseline.years),
+                 "the baseline needs a year other than the target year")
+        if self.kind == "localization":
+            need(self.region is None or self.months.start != self.months.end,
+                 "localization needs at least two candidate cells")
+        need(self.spec_id.split("-")[1] == self.kind[:3], "spec_id does not match kind")
+        return self
+
+    def dedup_key(self) -> str:
+        """Same question, ignoring id and language (dev/test de-duplication, 2.7 #13)."""
+        body = self.model_dump(exclude={"spec_id", "language", "schema_version"})
+        return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
+
+
+def parse_spec(line: str) -> QuestionSpec:
+    """Parse one JSON line."""
+    return QuestionSpec.model_validate_json(line)

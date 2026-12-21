@@ -11,6 +11,7 @@ Writes into ``--out-dir``:
 
 ``sales_data.csv``        dirty table (the renderer's quality noise included)
 ``sales_data_clean.csv``  the same rows before the quality-noise block
+``injection_record.json`` which rows the noise picked (``injection.py``)
 ``base_receipt.json``     parameters, hashes, counts, library versions
 
 The receipt holds no paths or timestamps, so the same parameters in the same
@@ -44,6 +45,7 @@ for _p in (str(_ROOT), str(_EVENT_SCRIPT_DIR)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import injection  # noqa: E402
 import render_v2  # noqa: E402  (renderer pin, consistency check; loads nothing at import)
 from rag.eval.split_guard import refuse_sealed_path  # noqa: E402
 
@@ -52,6 +54,8 @@ END = date(2024, 12, 31)
 ROWS = 128_000  # 16,000 per year, the density of the 3-year 48,000-row table
 SEED = 42
 
+#: The renderer's three noise picks: random_state -> (class, frac).
+_NOISE_PICKS = {1: ("missing", 0.03), 2: ("duplicate", 0.02), 3: ("outlier", 0.01)}
 #: The literal call in the pinned renderer's ``generate_sales``.
 _RENDERER_DATE_ARGS = ("2022-01-01", "2024-12-31")
 
@@ -120,17 +124,24 @@ def render_base(
         renderer.load_frozen_events = lambda: events
         renderer.pd = window = _PandasWithWindow(pd, start, end)
         captured: dict = {}
+        picks: dict = {}
 
         def spy_sample(self, *a, **kw):
             # the quality-noise block starts with df.sample(frac=0.03, random_state=1)
             if kw.get("random_state") == 1 and "clean" not in captured:
                 captured["clean"] = self.copy()
-            return original_sample(self, *a, **kw)
+            out = original_sample(self, *a, **kw)
+            if kw.get("random_state") in _NOISE_PICKS:
+                name, frac = _NOISE_PICKS[kw["random_state"]]
+                if name in picks or kw.get("frac") != frac:
+                    raise RuntimeError("the renderer's noise picks are not the ones this wrapper records")
+                picks[name] = list(out.index)
+            return out
 
         pd.DataFrame.sample = spy_sample
         with contextlib.redirect_stdout(io.StringIO()):  # the renderer prints progress
             renderer.generate_sales(n=rows, seed=seed)
-        if window.calls != 1 or "clean" not in captured:
+        if window.calls != 1 or "clean" not in captured or len(picks) != len(_NOISE_PICKS):
             raise RuntimeError("the renderer did not take the expected path")
         dirty_path, clean_path = out_dir / "sales_data.csv", out_dir / "sales_data_clean.csv"
         (out_dir / "data" / "demo" / "sales_data.csv").replace(dirty_path)
@@ -147,6 +158,11 @@ def render_base(
     consistency = render_v2.check_clean_consistency(clean_path, dirty_path)
     if not consistency["consistent"]:
         raise RuntimeError("dirty and clean tables are not related by the expected quality noise")
+    record = injection.build_record(captured["clean"], picks)
+    if not injection.check_record(clean_path, dirty_path, record):
+        raise RuntimeError("replaying the injection record does not give the dirty table")
+    record_path = out_dir / "injection_record.json"
+    record_path.write_text(json.dumps(record, separators=(",", ":")) + "\n", encoding="utf-8")
     receipt = {
         "kind": "synthetic-event render" if events else "no-event base table",
         "parameters": {"start": start.isoformat(), "end": end.isoformat(), "rows": rows, "seed": seed},
@@ -160,6 +176,8 @@ def render_base(
         "clean_csv_sha256": render_v2.sha256_file(clean_path),
         "clean_csv_rows": consistency["clean_rows"],
         "consistency": consistency,
+        "injection_record_sha256": render_v2.sha256_file(record_path),
+        "injection_counts": record["counts"],
     }
     (out_dir / "base_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     return receipt

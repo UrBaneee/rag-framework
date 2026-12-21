@@ -9,9 +9,13 @@ verbatim). Canonicalization/hashing follows X.5 exactly.
 
 Usage::
 
-    python verify.py                  # check only, exit 1 on any failure
-    python verify.py --write-manifest # also write event_script.manifest.json
-    python verify.py --data-path sales_data.csv  # step-6 detectability gate
+    python verify.py --public-only    # development: public part only, exit 1 on any failure
+    python verify.py --sealed         # formal: public and sealed (isolated session only)
+    python verify.py --public-only --data-path sales_data.csv  # step-6 detectability gate
+
+One of ``--public-only`` / ``--sealed`` is required. ``--public-only`` never
+resolves, stats or opens anything under ``eval/sealed``, refuses caller-supplied
+paths that lead there, and refuses every option that freezes or writes.
 
 ``--write-manifest`` is the X.7 step-5 freeze action — do not run it before
 the three-party content review in step 4 has actually happened. It fills in
@@ -64,6 +68,7 @@ from rag.eval.split_guard import (  # noqa: E402
     load_event_script_source,
     load_sealed_source,
     load_v1_tag_events,
+    refuse_sealed_path,
 )
 
 if str(_HERE) not in sys.path:
@@ -506,7 +511,9 @@ def _run_v2(args, text: str, data: dict) -> int:
     errors: list[str] = []
     notes: dict = {}
     public_events = data.get("events", [])
-    sealed_text, sealed = load_sealed_source(reason="verify.py v2: hash, structure and gate over the sealed test events")
+    sealed_text, sealed = "", {}
+    if not args.public_only:
+        sealed_text, sealed = load_sealed_source(reason="verify.py v2: hash, structure and gate over the sealed test events")
     sealed_events = sealed.get("events", []) if sealed else []
     overlay = (sealed or {}).get("h2_overlay") or {}
 
@@ -550,17 +557,18 @@ def _run_v2(args, text: str, data: dict) -> int:
         errors.append(f"events span {len(months)} distinct months, need >= {_MIN_DISTINCT_MONTHS}")
 
     plan_sha = None
-    if _PLAN_PATH.is_file():
-        plan = yaml.safe_load(_PLAN_PATH.read_text(encoding="utf-8"))
-        plan_sha = v2.canonical_sha256(plan)
-        if sealed_events:
-            v2.check_plan_conformity(plan, all_v2, errors)
-        if _RECEIPT_PATH.is_file():
-            rec = json.loads(_RECEIPT_PATH.read_text(encoding="utf-8"))
-            if rec.get("slot_plan_sha256") != plan_sha:
-                errors.append("slot plan sha256 differs from RECEIPT.json")
-    elif not args.public_only:
-        errors.append("slot plan is absent")
+    if not args.public_only:  # the slot plan and the receipt live under eval/sealed
+        if _PLAN_PATH.is_file():
+            plan = yaml.safe_load(_PLAN_PATH.read_text(encoding="utf-8"))
+            plan_sha = v2.canonical_sha256(plan)
+            if sealed_events:
+                v2.check_plan_conformity(plan, all_v2, errors)
+            if _RECEIPT_PATH.is_file():
+                rec = json.loads(_RECEIPT_PATH.read_text(encoding="utf-8"))
+                if rec.get("slot_plan_sha256") != plan_sha:
+                    errors.append("slot plan sha256 differs from RECEIPT.json")
+        else:
+            errors.append("slot plan is absent")
 
     pub_sha = v2.canonical_sha256(data)
     seal_sha = v2.canonical_sha256(sealed) if sealed else None
@@ -593,7 +601,7 @@ def _run_v2(args, text: str, data: dict) -> int:
         rows = _load_metric_rows(args.data_path)
         legacy_errs: list[str] = []
         _check_detectability_and_clipping(public_events + sealed_events, rows, legacy_errs)
-        errors.extend(_redact_ids(legacy_errs, {e["event_id"] for e in sealed_events}))
+        errors.extend(legacy_errs)
         if args.baseline_path is None:
             errors.append("FU.2 gate needs --baseline-path (a no-event render of the same script, row for row)")
         elif all_v2:
@@ -626,6 +634,7 @@ def _run_v2(args, text: str, data: dict) -> int:
                     "max_excess_ratio": round(max(ratios), 4) if ratios else None,
                 }
 
+    errors = _redact_ids(errors, {str(e["event_id"]) for e in sealed_events if e.get("event_id")})
     if errors:
         print(f"FAIL: {len(errors)} issue(s):", file=sys.stderr)
         for err in errors:
@@ -634,10 +643,12 @@ def _run_v2(args, text: str, data: dict) -> int:
             print(json.dumps(notes, indent=2), file=sys.stderr)
         return 1
 
-    print("PASS")
+    print("PASS (public part only)" if args.public_only else "PASS")
     print(json.dumps(manifest, indent=2, ensure_ascii=False))
     if notes:
         print(json.dumps(notes, indent=2))
+    if args.public_only:
+        return 0  # main() already refused the writing options; nothing below is reachable
     if args.freeze:
         from datetime import datetime, timezone
 
@@ -674,7 +685,19 @@ def _run_v2(args, text: str, data: dict) -> int:
 
 
 def _redact_ids(msgs: list[str], sealed_ids: set[str]) -> list[str]:
-    return list(msgs)  # v2 test ids are content-free slot ids; nothing to redact
+    """Replace every message naming a sealed event with one count.
+
+    A slot id is content-free, but the text after it is not (segment, window
+    size, magnitude, exception text). This is *not* the whitelisted output the
+    final check needs (R8): messages that name no id still pass through.
+    """
+    if not sealed_ids:
+        return list(msgs)
+    named = re.compile("|".join(rf"(?<![A-Z0-9-]){re.escape(i)}(?![A-Z0-9-])" for i in sorted(sealed_ids)))
+    kept = [m for m in msgs if not named.search(m)]
+    if len(kept) != len(msgs):
+        kept.append(f"{len(msgs) - len(kept)} issue(s) on sealed events (details withheld)")
+    return kept
 
 
 def _event_z(event: dict, rows: list[dict[str, str]]) -> float | None:
@@ -709,8 +732,11 @@ def main() -> int:
     )
     parser.add_argument("--baseline-path", type=Path, default=None,
                         help="v2: a no-event render of the same script (FU.2(2) baseline).")
-    parser.add_argument("--public-only", action="store_true",
-                        help="v2: check the public file alone (no sealed file on this machine).")
+    scope = parser.add_mutually_exclusive_group(required=True)
+    scope.add_argument("--public-only", action="store_true",
+                       help="development: check the public file alone; eval/sealed is never touched.")
+    scope.add_argument("--sealed", action="store_true",
+                       help="formal: also read the sealed test file, slot plan and receipt.")
     parser.add_argument("--write-receipt", action="store_true",
                         help="v2: write eval/sealed/RECEIPT.json (hashes only).")
     parser.add_argument("--freeze", action="store_true",
@@ -718,6 +744,15 @@ def main() -> int:
     parser.add_argument("--write-digests", action="store_true",
                         help="v2: write the hash-only test probe digest list.")
     args = parser.parse_args()
+
+    # Everything here runs before any file is opened.
+    if args.public_only:
+        formal = [n for n in ("write_manifest", "write_receipt", "freeze", "write_digests") if getattr(args, n)]
+        if formal:
+            parser.error("--public-only cannot be combined with " + ", ".join("--" + n.replace("_", "-") for n in formal))
+        for label, path in (("--data-path", args.data_path), ("--baseline-path", args.baseline_path)):
+            if path is not None:
+                refuse_sealed_path(path, label=label)
 
     text, data = load_event_script_source(
         reason="verify.py structural/manifest verification of the frozen script"

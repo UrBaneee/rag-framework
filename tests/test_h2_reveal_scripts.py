@@ -75,9 +75,14 @@ def test_path_safety(tmp_path):
     assert exp.path_is_safe(_ROOT / "data" / "x.json")
 
 
-def test_full_store_dry_run_builds_nothing(capsys):
+def test_full_store_dry_run_builds_nothing(capsys, tmp_path, monkeypatch):
+    # synthetic: a test run must never list or read the real sealed corpus
+    (tmp_path / "EVT-X").mkdir()
+    (tmp_path / "EVT-X" / "a.txt").write_text("abc", encoding="utf-8")
+    monkeypatch.setattr(full, "SEALED_CORPUS", tmp_path)
     before = full.DB_PATH.exists()
     assert full.main(["--dry-run"]) == 0
     out = capsys.readouterr().out
     assert "dry run" in out and full.DB_PATH.exists() == before
+    assert "sealed corpus: 1 event dirs, 1 files, 3 chars" in out
     assert full.main([]) == 2

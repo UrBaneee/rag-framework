@@ -226,6 +226,49 @@ def load_sealed_source(
     return text, data
 
 
+class SealedPathError(RuntimeError):
+    """A development entry point was handed a path that leads into ``eval/sealed``."""
+
+
+def _is_sealed_parts(parts: tuple[str, ...]) -> bool:
+    """True if ``parts`` contains ``eval/sealed``, in any checkout, any letter case."""
+    folded = [p.casefold() for p in parts]
+    return any(folded[i : i + 2] == ["eval", "sealed"] for i in range(len(folded) - 1))
+
+
+def refuse_sealed_path(path: Path | str, *, label: str) -> None:
+    """Refuse a caller-supplied path that is, or links into, any ``eval/sealed``.
+
+    ``Path.resolve()`` would stat whatever the path points at, sealed or not, so
+    symlinks are followed here one component at a time and the walk stops
+    *before* touching the first component at or below ``eval/sealed``. The
+    error names only ``label``, never the path.
+    """
+    pending = list(Path(os.getcwd(), path).parts)
+    current = Path(pending.pop(0))
+    links = 0
+    while pending:
+        part = pending.pop(0)
+        if part == "..":
+            current = current.parent
+            continue
+        candidate = current / part
+        if _is_sealed_parts(candidate.parts):
+            raise SealedPathError(f"{label} leads into eval/sealed; development modes never touch it")
+        try:
+            target = Path(os.readlink(candidate))
+        except OSError:  # not a symlink, or does not exist
+            current = candidate
+            continue
+        links += 1
+        if links > 40:
+            raise SealedPathError(f"{label}: too many symbolic links")
+        parts = list(target.parts)
+        if target.is_absolute():
+            current = Path(parts.pop(0))
+        pending = parts + pending
+
+
 def load_v1_tag_events(*, tag: str = V1_TAG, repo: Path | str | None = None) -> list[dict[str, Any]]:
     """Return the event list exactly as frozen at git tag ``event-script-v1``.
 

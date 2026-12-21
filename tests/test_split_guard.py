@@ -27,6 +27,7 @@ No real pipeline/LLM/embedding calls anywhere in this file.
 
 from __future__ import annotations
 
+import os
 import ast
 import json
 from pathlib import Path
@@ -336,6 +337,15 @@ class TestDefaultSafeLoading:
         assert len(_probe_digests()) > 0
 
 
+def _python_files(root: Path):
+    """``root.rglob("*.py")`` that never descends into ``eval/sealed`` (or the venv)."""
+    for current, dirs, files in os.walk(root):
+        if Path(current).name == "eval":
+            dirs[:] = [d for d in dirs if d.casefold() != "sealed"]
+        dirs[:] = [d for d in dirs if d not in (".venv", ".git")]
+        yield from (Path(current) / f for f in files if f.endswith(".py"))
+
+
 class TestNoSecondDirectReader:
     """The structural half of 附录 CP.4.
 
@@ -354,7 +364,7 @@ class TestNoSecondDirectReader:
 
     def test_only_split_guard_names_the_frozen_event_script(self):
         offenders: dict[str, list[int]] = {}
-        for py_file in _REPO_ROOT.rglob("*.py"):
+        for py_file in _python_files(_REPO_ROOT):
             rel = py_file.relative_to(_REPO_ROOT)
             if "__pycache__" in rel.parts or ".venv" in rel.parts or rel in self._ALLOWED:
                 continue

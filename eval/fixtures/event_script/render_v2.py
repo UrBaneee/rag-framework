@@ -17,6 +17,10 @@ Modes
               draws its random numbers before applying event multipliers, so
               this is row-for-row aligned with every other mode.
 
+``v1-only``, ``public`` and ``baseline`` are development modes: they never
+resolve, stat or open anything under ``eval/sealed``, and they refuse
+caller-supplied paths that lead there. Only ``v2`` reads the sealed file.
+
 Output: ``sales_data.csv`` and ``render_receipt.json`` (hashes and counts only;
 no event content) in ``--out-dir``.
 """
@@ -40,10 +44,16 @@ _ES = Path(__file__).resolve().parent
 if str(_ES) not in sys.path:
     sys.path.insert(0, str(_ES))
 
-from rag.eval.split_guard import load_event_script_source, load_sealed_source  # noqa: E402
+from rag.eval.split_guard import (  # noqa: E402
+    load_event_script_source,
+    load_sealed_source,
+    refuse_sealed_path,
+)
 
 DEFAULT_MAEDA_REPO = Path.home() / "MAEDA"
 DEFAULT_MAEDA_SCRIPTS = DEFAULT_MAEDA_REPO / "scripts"
+#: Modes that never touch eval/sealed (see the module docstring).
+DEVELOPMENT_MODES = ("v1-only", "public", "baseline")
 #: 附录 FZ.4: the renderer the delivered CSV was produced with. MAEDA's current
 #: HEAD no longer generates data (it receives this CSV by hash), so the renderer
 #: is read out of MAEDA's git history with ``git show`` (read-only) and pinned.
@@ -209,6 +219,10 @@ def render(
 ) -> dict:
     import tempfile
 
+    if mode != "v2":  # before anything resolves a path: see the module docstring
+        for label, path in (("--out-dir", out_dir), ("--maeda-scripts", maeda_scripts), ("maeda_repo", maeda_repo)):
+            if path is not None:
+                refuse_sealed_path(path, label=label)
     out_dir = out_dir.resolve()  # the renderer runs with cwd inside out_dir
     renderer_tmp = None
     renderer_ref = None
@@ -221,7 +235,9 @@ def render(
         renderer_ref = PINNED_RENDERER_REF
     refuse_forbidden_out_dir(out_dir)
     _, public = load_event_script_source(reason="render_v2.py needs every event to render the sales data")
-    _, sealed = load_sealed_source(reason="render_v2.py renders the sealed test events into the data")
+    sealed: dict = {}
+    if mode not in DEVELOPMENT_MODES:
+        _, sealed = load_sealed_source(reason="render_v2.py renders the sealed test events into the data")
     events = assemble_events(mode, public.get("events", []), (sealed or {}).get("events", []))
     frozen = _check_against_manifest(public, sealed) if mode == "v2" else None
 
@@ -309,7 +325,7 @@ def render(
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--mode", required=True, choices=["v1-only", "v2", "public", "baseline"])
+    ap.add_argument("--mode", required=True, choices=[*DEVELOPMENT_MODES, "v2"])
     ap.add_argument("--out-dir", required=True, type=Path)
     ap.add_argument("--maeda-scripts", type=Path, default=None,
                     help="override: use this directory's generate_demo_data.py instead of the pinned "

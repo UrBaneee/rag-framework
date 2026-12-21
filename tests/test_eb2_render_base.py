@@ -79,3 +79,18 @@ def test_refuses_sealed_and_foreign_output_directories(tmp_path):
     assert not (tmp_path / "eval").exists()
     with pytest.raises(SystemExit):
         base.render_base(Path.home() / "MAEDA" / "data" / "x")
+
+
+def test_synthetic_events_change_only_their_rows(tmp_path):
+    event = {"event_id": "SYNTHETIC", "valid_from": "2018-01-01", "valid_to": "2018-12-31",
+             "data_signal": {"metric": "revenue", "segment": {"region": "North"}, "direction": "up",
+                             "magnitude": 0.5, "shape": "step"}}
+    base.render_base(tmp_path / "a", rows=8_000)
+    receipt = base.render_base(tmp_path / "b", rows=8_000, synthetic_events=[event])
+    assert (receipt["kind"], receipt["events_rendered"]) == ("synthetic-event render", 1)
+    with (tmp_path / "a" / "sales_data_clean.csv").open(newline="") as f, \
+            (tmp_path / "b" / "sales_data_clean.csv").open(newline="") as g:
+        for before, after in zip(csv.DictReader(f), csv.DictReader(g), strict=True):
+            hit = before["region"] == "North" and before["date"].startswith("2018")
+            ratio = float(after["revenue"]) / float(before["revenue"])
+            assert ratio == pytest.approx(1.5 if hit else 1.0, rel=1e-3)

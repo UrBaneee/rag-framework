@@ -89,7 +89,12 @@ def render_base(
     rows: int = ROWS,
     seed: int = SEED,
     maeda_repo: Path = render_v2.DEFAULT_MAEDA_REPO,
+    synthetic_events: list[dict] | None = None,
 ) -> dict:
+    """``synthetic_events`` are invented by the caller to measure an effect; the
+    command line has no way to pass them and nothing here reads an event script.
+    """
+    events = list(synthetic_events or [])
     refuse_sealed_path(out_dir, label="--out-dir")
     refuse_sealed_path(maeda_repo, label="maeda_repo")
     if rows <= 0 or end <= start:
@@ -112,7 +117,7 @@ def render_base(
         os.chdir(out_dir)  # the renderer writes the relative path data/demo
         sys.dont_write_bytecode = True
         renderer = _load_renderer(directory)
-        renderer.load_frozen_events = lambda: []
+        renderer.load_frozen_events = lambda: events
         renderer.pd = window = _PandasWithWindow(pd, start, end)
         captured: dict = {}
 
@@ -143,9 +148,9 @@ def render_base(
     if not consistency["consistent"]:
         raise RuntimeError("dirty and clean tables are not related by the expected quality noise")
     receipt = {
-        "kind": "no-event base table",
+        "kind": "synthetic-event render" if events else "no-event base table",
         "parameters": {"start": start.isoformat(), "end": end.isoformat(), "rows": rows, "seed": seed},
-        "events_rendered": 0,
+        "events_rendered": len(events),
         "renderer_ref": render_v2.PINNED_RENDERER_REF,
         "renderer_commit": commit,
         "renderer_sha256": render_v2.PINNED_RENDERER_SHA256,

@@ -149,11 +149,12 @@ def resolve_embedding_config(
     return ResolvedEmbedding(provider=provider, model=embedding_model, dimension=vector_dimension)
 
 
-def build_embedding_provider(resolved: ResolvedEmbedding):
+def build_embedding_provider(resolved: ResolvedEmbedding, **client_options):
     """Construct the embedding provider instance for a resolved config.
 
     Args:
         resolved: Output of :func:`resolve_embedding_config`.
+        client_options: ``timeout`` / ``max_retries`` for a caller with a deadline.
 
     Returns:
         A ``BaseEmbeddingProvider`` instance, or None when
@@ -175,7 +176,9 @@ def build_embedding_provider(resolved: ResolvedEmbedding):
         try:
             from rag.infra.embedding.openai_embedding import OpenAIEmbeddingProvider
 
-            return OpenAIEmbeddingProvider(model=resolved.model, dim=resolved.dimension)
+            return OpenAIEmbeddingProvider(
+                model=resolved.model, dim=resolved.dimension, **client_options
+            )
         except Exception as exc:  # ImportError, OpenAIError, etc.
             raise EmbeddingProviderUnavailableError(str(exc)) from exc
     raise EmbeddingProviderUnavailableError(f"Unknown embedding provider '{resolved.provider}'.")
@@ -250,11 +253,13 @@ def resolve_reranker_config(
     return ResolvedReranker(provider=provider, model=model)
 
 
-def build_reranker(resolved: ResolvedReranker):
+def build_reranker(resolved: ResolvedReranker, **client_options):
     """Construct the reranker instance for a resolved config.
 
     Args:
         resolved: Output of :func:`resolve_reranker_config`.
+        client_options: ``timeout`` for the Voyage client; the local
+            cross-encoder makes no network call and ignores it.
 
     Returns:
         A ``BaseReranker`` instance, or None when ``resolved.provider`` is
@@ -281,7 +286,7 @@ def build_reranker(resolved: ResolvedReranker):
         try:
             from rag.infra.rerank.voyage_rerank import VoyageReranker
 
-            return VoyageReranker(model=resolved.model)
+            return VoyageReranker(model=resolved.model, **client_options)
         except Exception as exc:
             raise RerankerUnavailableError(str(exc)) from exc
     raise RerankerUnavailableError(f"Unknown reranker provider '{resolved.provider}'.")

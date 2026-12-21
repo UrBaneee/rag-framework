@@ -102,6 +102,11 @@ class BM25LocalIndex(BaseKeywordIndex):
         self._bm25 = BM25Okapi(tokenized)
         logger.debug("BM25 index rebuilt with %d chunks.", len(self._chunks))
 
+    @property
+    def chunk_ids(self) -> list[str]:
+        """Ids of the indexed chunks, repeats included."""
+        return [c.chunk_id or "" for c in self._chunks]
+
     # ── BaseKeywordIndex ──────────────────────────────────────────────────────
 
     def add(self, chunks: list[Chunk], rebuild: bool = True) -> None:

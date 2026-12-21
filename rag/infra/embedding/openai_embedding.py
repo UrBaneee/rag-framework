@@ -40,6 +40,8 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
         dim: Expected vector dimensionality for the chosen model.
         api_key: OpenAI API key. If None, the ``OPENAI_API_KEY`` environment
             variable is used (standard OpenAI client behaviour).
+        timeout: Per-request timeout in seconds; None keeps the SDK default.
+        max_retries: SDK retry count; None keeps the SDK default.
         batch_size: Maximum number of texts per API call. Defaults to 64.
         max_workers: Maximum concurrent batch-embedding requests. Batches are
             network-bound (one HTTP round-trip each), so multiple batches are
@@ -53,6 +55,8 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
         api_key: str | None = None,
         batch_size: int = 64,
         max_workers: int = _DEFAULT_MAX_WORKERS,
+        timeout: float | None = None,
+        max_retries: int | None = None,
         **kwargs,
     ) -> None:
         if OpenAI is None:
@@ -65,7 +69,13 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
         self._dim = dim
         self._batch_size = batch_size
         self._max_workers = max_workers
-        self._client = OpenAI(api_key=api_key) if api_key else OpenAI()
+        # Unset values keep the SDK's own defaults.
+        client_args = {
+            k: v
+            for k, v in (("api_key", api_key or None), ("timeout", timeout), ("max_retries", max_retries))
+            if v is not None
+        }
+        self._client = OpenAI(**client_args)
 
     @property
     def dim(self) -> int:

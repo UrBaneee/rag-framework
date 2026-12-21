@@ -79,6 +79,11 @@ class FaissLocalIndex(BaseVectorIndex):
             return 0
         return self._index.d
 
+    @property
+    def chunk_ids(self) -> list[str]:
+        """Ids of the indexed vectors."""
+        return list(self._id_order)
+
     # ── BaseVectorIndex ───────────────────────────────────────────────────────
 
     def add(self, chunks: list[Chunk], rebuild: bool = True) -> None:

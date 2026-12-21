@@ -40,6 +40,7 @@ class VoyageReranker(BaseReranker):
         top_k: int = _DEFAULT_TOP_K,
         api_key: str | None = None,
         truncation: bool = True,
+        timeout: float | None = None,
     ) -> None:
         try:
             import voyageai
@@ -54,7 +55,9 @@ class VoyageReranker(BaseReranker):
         self._truncation = truncation
 
         resolved_key = api_key or os.environ.get("VOYAGE_API_KEY")
-        self._client = voyageai.Client(api_key=resolved_key)
+        # The SDK already makes a single attempt; a timeout is opt-in.
+        extra = {} if timeout is None else {"timeout": timeout, "max_retries": 0}
+        self._client = voyageai.Client(api_key=resolved_key, **extra)
 
     def rerank(
         self,

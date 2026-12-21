@@ -265,6 +265,7 @@ class QueryPipeline:
             given, its ``rrf_k`` replaces the ``rrf_k`` argument.
         min_results: How many candidates the language filter must leave. The
             default 1 is V1 behaviour; 0 allows an empty result (RAG-4).
+        language_filter: False skips the cross-language filter altogether.
     """
 
     def __init__(
@@ -279,10 +280,12 @@ class QueryPipeline:
         rrf_k: int = 60,
         params: Optional[RetrievalParams] = None,
         min_results: int = 1,
+        language_filter: bool = True,
     ) -> None:
         if min_results < 0:
             raise ValueError(f"min_results must be >= 0, got {min_results}")
         self._min_results = min_results
+        self._language_filter = language_filter
         self._keyword_index = keyword_index
         self._vector_index = vector_index
         self._embedding_provider = embedding_provider
@@ -394,7 +397,8 @@ class QueryPipeline:
 
         # 4b. Language filter — remove cross-language candidates that have no
         # keyword overlap (zero BM25) and don't share the query's script.
-        fused = _language_filter(query, fused, min_results=self._min_results)
+        if self._language_filter:
+            fused = _language_filter(query, fused, min_results=self._min_results)
 
         # 5. Record pre-rerank order in trace
         pre_rerank_ids = [c.chunk_id for c in fused]

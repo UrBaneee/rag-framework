@@ -64,6 +64,18 @@ class InvalidCollectionError(RagMCPError):
     error_code = "INVALID_COLLECTION"
 
 
+class InvalidFilterError(RagMCPError):
+    """A ``search_documents`` filter value is not usable (V2 handoff 2.7 #38)."""
+
+    error_code = "INVALID_FILTER"
+
+
+class RetrievalTimeoutError(RagMCPError):
+    """``search_documents`` exceeded its deadline (V2 handoff 2.7 #38)."""
+
+    error_code = "RETRIEVAL_TIMEOUT"
+
+
 class RetrievalInternalError(RagMCPError):
     """Catch-all for unexpected retrieval failures with no more specific code."""
 

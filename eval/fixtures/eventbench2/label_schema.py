@@ -21,6 +21,7 @@ sidecar would give the answer away.
 from __future__ import annotations
 
 import datetime as dt
+import re
 from typing import Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -35,6 +36,14 @@ class TimeWindow(BaseModel):
 
     start: dt.date
     end: dt.date
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _iso_date_only(cls, v):
+        # pydantic's lax mode would also take timestamps and datetime strings
+        if type(v) is dt.date or (isinstance(v, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v)):
+            return v
+        raise ValueError("write dates as YYYY-MM-DD")
 
     @model_validator(mode="after")
     def _ordered(self) -> "TimeWindow":

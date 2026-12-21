@@ -63,7 +63,11 @@ def _raw(spec_id: str) -> dict:
 
 
 @pytest.mark.parametrize("spec_id,change", [
-    ("dev-num-0001", {"tolerance": {"relative": 0.01}}),
+    ("dev-num-0001", {"tolerance": None}),
+    ("dev-num-0001", {"tolerance": {"relative": -0.001}}),
+    ("dev-num-0001", {"tolerance": {"relative": 0.001, "absolute": 1}}),
+    ("dev-num-0002", {"tolerance": {"relative": 0.001}}),
+    ("dev-loc-0001", {"tolerance": {"relative": 0.001}}),
     ("dev-num-0001", {"rounding": None}),
     ("dev-num-0001", {"trim_share_each_tail": 0.05}),
     ("dev-num-0001", {"measure": None}),
@@ -101,6 +105,18 @@ def test_labels_validate_and_reject_leaky_or_uncanonical_fields():
             lab.DocLabels.model_validate({**records[0], **change})
     with pytest.raises(ValueError):
         lab.validate_corpus_labels(records + records[:1])
+
+
+@pytest.mark.parametrize("start", [0, "2018-05-01T00:00:00", "20180501", "2018-5-1"])
+def test_label_dates_must_be_iso_dates(start):
+    record = json.loads(_lines("doc_labels.dev.jsonl")[0])
+    with pytest.raises(ValidationError):
+        lab.DocLabels.model_validate({**record, "time_window": {"start": start, "end": "2018-05-31"}})
+
+
+def test_tolerance_does_not_make_a_different_question():
+    other = qs.parse_spec(json.dumps({**_raw("dev-num-0001"), "tolerance": {"relative": 0.01}}))
+    assert other.dedup_key() == BY_ID["dev-num-0001"].dedup_key()
 
 
 def test_filter_semantics():

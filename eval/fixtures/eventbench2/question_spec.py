@@ -1,13 +1,16 @@
 """Question specification for the event benchmark and the numeric set. PROPOSAL, NOT FROZEN.
 
-Version ``0.1-proposal`` (V2 handoff 2.6 (b), 2.7 #3, #13, #16). One spec is
+Version ``0.2-proposal`` (V2 handoff 2.6 (b), 2.7 #3, #13, #16). One spec is
 the single source for the question wording (``question_templates.py``), the
 reference values on the clean and dirty tables (R4a-2) and the scorer
 (maeda-owner).
 
 No thresholds, slots or default values are set here: every choice is written
-out in the spec. ``tolerance`` is reserved for maeda-owner's T7-0 and must be
-null until T7-0 defines its form.
+out in the spec. ``tolerance`` takes the form maeda-owner proposed (handoff
+appendix S.2): ``{"relative": x}`` for numeric questions, null otherwise; the
+value of x is set in T7-0, not here. The comparison itself belongs to the
+scorer: with R = the reference rounded by ``rounding`` and A the answer as
+given, ``|A - R| <= max(x * |R|, 0.5 * 10**-decimals)``; counts need A == R.
 
 Fixed definitions the fields refer to:
 
@@ -23,7 +26,7 @@ Fixed definitions the fields refer to:
 * Localization: candidate cells are (region in scope) x (month in the range).
   Rank by |deviation|; the sign gives the direction; an exact tie goes to the
   earlier month, then to the region name first in alphabetical order.
-* ``rounding`` applies to the final numeric answer only.
+* ``rounding`` applies to the final reference value only, never to the answer.
 """
 
 from __future__ import annotations
@@ -34,7 +37,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = "eventbench2.question_spec/0.1-proposal"
+SCHEMA_VERSION = "eventbench2.question_spec/0.2-proposal"
 FIRST_YEAR, LAST_YEAR = 2017, 2024  # the 8-year table
 Region = Literal["Central", "East", "North", "South", "West"]
 _MONTH = r"^20(1[7-9]|2[0-4])-(0[1-9]|1[0-2])$"
@@ -71,8 +74,12 @@ class Rounding(_Strict):
     mode: Literal["half_even", "half_up"]
 
 
+class Tolerance(_Strict):
+    relative: float = Field(ge=0, lt=1)
+
+
 class QuestionSpec(_Strict):
-    schema_version: Literal["eventbench2.question_spec/0.1-proposal"]
+    schema_version: Literal["eventbench2.question_spec/0.2-proposal"]
     spec_id: str = Field(pattern=r"^(dev|test)-(num|loc|att)-[0-9]{4}$")
     language: Literal["en", "zh"]
     kind: Literal["numeric", "localization", "attribution"]
@@ -85,7 +92,7 @@ class QuestionSpec(_Strict):
     missing_values: Literal["exclude", "not_applicable"]
     trim_share_each_tail: float | None = Field(gt=0, lt=0.5)
     rounding: Rounding | None
-    tolerance: None  # reserved for T7-0
+    tolerance: Tolerance | None  # numeric only; the value is T7-0's
 
     @model_validator(mode="after")
     def _consistent(self):
@@ -105,9 +112,12 @@ class QuestionSpec(_Strict):
             need(self.baseline is None, "numeric questions have no baseline")
             need(self.rounding is not None, "numeric questions need rounding")
             need(self.aggregation != "count" or self.rounding.decimals == 0, "a count has 0 decimals")
+            need(self.tolerance is not None, "numeric questions need a tolerance")
+            need(self.aggregation != "count" or self.tolerance.relative == 0, "a count must match exactly")
         else:
             need(self.baseline is not None, "localization and attribution need a baseline")
             need(self.rounding is None, "the answer is not a number: rounding must be null")
+            need(self.tolerance is None, "the answer is not a number: tolerance must be null")
             need(self.aggregation in ("mean", "median", "trimmed_mean"), "use a per-row central statistic")
             need(self.months.start[:4] == self.months.end[:4], "the target range stays inside one year")
             need(any(y != int(self.months.start[:4]) for y in self.baseline.years),
@@ -119,8 +129,8 @@ class QuestionSpec(_Strict):
         return self
 
     def dedup_key(self) -> str:
-        """Same question, ignoring id and language (dev/test de-duplication, 2.7 #13)."""
-        body = self.model_dump(exclude={"spec_id", "language", "schema_version"})
+        """Same question, ignoring id, language and tolerance (dev/test de-duplication, 2.7 #13)."""
+        body = self.model_dump(exclude={"spec_id", "language", "schema_version", "tolerance"})
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode("utf-8")).hexdigest()
 
 

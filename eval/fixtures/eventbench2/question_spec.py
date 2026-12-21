@@ -1,6 +1,6 @@
 """Question specification for the event benchmark and the numeric set. PROPOSAL, NOT FROZEN.
 
-Version ``0.2-proposal`` (V2 handoff 2.6 (b), 2.7 #3, #13, #16). One spec is
+Version ``0.3-proposal`` (V2 handoff 2.6 (b), 2.7 #3, #13, #16, #37). One spec is
 the single source for the question wording (``question_templates.py``), the
 reference values on the clean and dirty tables (R4a-2) and the scorer
 (maeda-owner).
@@ -17,6 +17,8 @@ Fixed definitions the fields refer to:
 * A month range is inclusive; a row belongs to a month by ``date[:7]``.
 * ``missing_values="exclude"``: rows whose measure is empty are dropped before
   aggregating. They still count as rows for ``count_object="rows"``.
+* A count is always a count of rows: there is no "non-empty values" count,
+  because the clean reference table has no empty values (2.7 #37).
 * ``trimmed_mean``: sort the n remaining values, drop ``floor(n * s)`` at each
   end (``s = trim_share_each_tail``, in exact decimal arithmetic), average the rest.
 * ``median`` of an even count: the mean of the two middle values.
@@ -37,7 +39,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = "eventbench2.question_spec/0.2-proposal"
+SCHEMA_VERSION = "eventbench2.question_spec/0.3-proposal"
 FIRST_YEAR, LAST_YEAR = 2017, 2024  # the 8-year table
 Region = Literal["Central", "East", "North", "South", "West"]
 _MONTH = r"^20(1[7-9]|2[0-4])-(0[1-9]|1[0-2])$"
@@ -79,13 +81,13 @@ class Tolerance(_Strict):
 
 
 class QuestionSpec(_Strict):
-    schema_version: Literal["eventbench2.question_spec/0.2-proposal"]
+    schema_version: Literal["eventbench2.question_spec/0.3-proposal"]
     spec_id: str = Field(pattern=r"^(dev|test)-(num|loc|att)-[0-9]{4}$")
     language: Literal["en", "zh"]
     kind: Literal["numeric", "localization", "attribution"]
     measure: Literal["revenue", "units"] | None
     aggregation: Literal["sum", "mean", "median", "trimmed_mean", "count"]
-    count_object: Literal["rows", "non_null_values"] | None
+    count_object: Literal["rows"] | None
     region: Region | None  # null = all regions
     months: MonthRange
     baseline: Baseline | None
@@ -100,7 +102,7 @@ class QuestionSpec(_Strict):
             if not condition:
                 raise ValueError(message)
 
-        counting_rows = self.aggregation == "count" and self.count_object == "rows"
+        counting_rows = self.aggregation == "count"
         need((self.count_object is not None) == (self.aggregation == "count"),
              "count_object is set exactly when aggregation is count")
         need((self.measure is None) == counting_rows, "measure is null exactly when counting rows")

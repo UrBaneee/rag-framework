@@ -1,4 +1,4 @@
-"""Proposed label and question-specification schemas, on invented data only."""
+"""Label schema (frozen, 2.7 #38) and proposed question spec, on invented data only."""
 
 from __future__ import annotations
 
@@ -99,6 +99,21 @@ def _raw(spec_id: str) -> dict:
 def test_inconsistent_specs_are_rejected(spec_id, change):
     with pytest.raises(ValidationError):
         qs.parse_spec(json.dumps({**_raw(spec_id), **change}))
+
+
+def test_non_empty_value_counts_are_not_a_question_type():
+    """2.7 #37: a count counts rows, and nothing else."""
+    for measure, missing in (("revenue", "exclude"), (None, "not_applicable")):
+        with pytest.raises(ValidationError):
+            qs.parse_spec(json.dumps({**_raw("dev-num-0002"), "count_object": "non_null_values",
+                                      "measure": measure, "missing_values": missing}))
+
+
+def test_frozen_label_version():
+    record = json.loads(_lines("doc_labels.dev.jsonl")[0])
+    assert lab.SCHEMA_VERSION == record["schema_version"] == "eventbench2.doc_labels/1"
+    with pytest.raises(ValidationError):
+        lab.DocLabels.model_validate({**record, "schema_version": "eventbench2.doc_labels/0.1-proposal"})
 
 
 def test_every_spec_field_is_required():

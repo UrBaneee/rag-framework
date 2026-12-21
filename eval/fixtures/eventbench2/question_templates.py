@@ -44,12 +44,7 @@ def _percent(share: float) -> str:
 def _statistic(spec: QuestionSpec) -> str:
     zh = spec.language == "zh"
     if spec.aggregation == "count":
-        if spec.count_object == "rows":
-            return "销售记录条数" if zh else "number of sales records"
-        name = {"revenue": "收入", "units": "销量"} if zh else {"revenue": "revenue", "units": "units"}
-        if zh:
-            return f"{name[spec.measure]}非空的销售记录条数"
-        return f"number of sales records with a non-empty {name[spec.measure]} value"
+        return "销售记录条数" if zh else "number of sales records"
     if zh:
         what = {"revenue": "收入", "units": "销量"}[spec.measure]
         return {"sum": f"{what}总和", "mean": f"每条销售记录的平均{what}",

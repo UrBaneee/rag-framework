@@ -1,13 +1,13 @@
-"""Document label sidecar for the event benchmark corpus. PROPOSAL, NOT FROZEN.
+"""Document label sidecar for the event benchmark corpus. FROZEN.
 
-Version ``0.1-proposal``. A shared interface: R3 filters on these labels,
+Version ``1`` (V2 handoff 2.7 #38, text in appendix W.2 (2)). A shared interface: R3 filters on these labels,
 ``search_documents`` returns them to the agent (MAEDA reads the result), and
 the isolated writing session fills them from its slot plan (never extracted
 from the text).
 
 One JSON object per document, in ``labels.jsonl`` next to the corpus::
 
-    {"schema_version": "eventbench2.doc_labels/0.1-proposal",
+    {"schema_version": "eventbench2.doc_labels/1",
      "doc_id": "doc_0001", "content_sha256": "<64 hex>",
      "regions": ["North"],            # null: applies to every region
      "time_window": {"start": "2019-03-01", "end": "2019-03-31"}}   # null: untimed
@@ -26,7 +26,7 @@ from typing import Iterable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-SCHEMA_VERSION = "eventbench2.doc_labels/0.1-proposal"
+SCHEMA_VERSION = "eventbench2.doc_labels/1"
 Region = Literal["Central", "East", "North", "South", "West"]
 REGIONS: tuple[str, ...] = ("Central", "East", "North", "South", "West")
 
@@ -55,7 +55,7 @@ class TimeWindow(BaseModel):
 class DocLabels(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: Literal["eventbench2.doc_labels/0.1-proposal"]
+    schema_version: Literal["eventbench2.doc_labels/1"]
     doc_id: str = Field(pattern=r"^doc_[0-9]{4,6}$")
     content_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     regions: list[Region] | None  # required key; null = every region
@@ -89,7 +89,7 @@ def matches(
     window: TimeWindow | None = None,
     include_untimed: bool = False,
 ) -> bool:
-    """Proposed filter semantics. No filter means no restriction; never falls back.
+    """Frozen filter semantics. No filter means no restriction; never falls back.
 
     Region: the document lists it, or applies to every region. Time: the two
     inclusive windows intersect; untimed documents are left out once a time

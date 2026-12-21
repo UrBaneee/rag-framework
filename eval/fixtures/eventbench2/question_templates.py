@@ -9,15 +9,22 @@ What each kind says:
 * numeric: every choice in the spec except the empty-value rule (2.7 #35: the
   reference comes from the clean table, which has no empty values).
 * localization: every choice in the spec (2.6 (b)).
-* attribution: natural wording (user ruling on Q.7 item 3, 2026-12-21). It
-  names measure, region, period and the comparison with the same months in
-  other years, and states no statistic and no formula. The spec still fixes
-  them for the reference values.
+* attribution: natural wording (user rulings, 2026-12-21). It names the
+  average of the measure per sales record, region, period and the comparison
+  with the same months in other years; no trimming, formula or data-quality
+  hint. The spec still fixes those for the reference values, and its
+  aggregation is a mean or a trimmed mean.
 
-Requirement on the slot plan, which follows from the attribution wording: a
-"no change" window has to stay within the no-change threshold under every
-plausible statistic a solver may choose, the plain mean on the dirty table
-included, not only under the one in the spec.
+Requirements on the slot plan, which follow from that wording (thresholds are
+the slot plan's; ``measures.py`` has both checks):
+
+* The readings a window is checked under: the plain and the trimmed mean on the
+  clean table and the trimmed mean on the dirty table, each with the other
+  years combined by mean and by median. The plain mean on the dirty table is
+  left out: failing to handle outliers is what the benchmark is to detect.
+* A "no change" window stays within the no-change threshold under all of them.
+* An event window exceeds the detection threshold with the event's sign under
+  all of them.
 """
 
 from __future__ import annotations
@@ -94,8 +101,8 @@ def render_question(spec: QuestionSpec) -> str:
     if spec.kind == "attribution":
         months = "month" if spec.months.start == spec.months.end else "months"
         return " ".join([
-            f"Did {_MEASURE[spec.measure]} for {region} {period} change noticeably compared with "
-            f"the same {months} in other years?",
+            f"Did the average {_MEASURE[spec.measure]} per sales record for {region} {period} change "
+            f"noticeably compared with the same {months} in other years?",
             "If it did, what reason do the documents record for the change?",
             "If there was no noticeable change, say so. If there was a change but the documents record "
             "no reason for it, say that no recorded reason was found."])

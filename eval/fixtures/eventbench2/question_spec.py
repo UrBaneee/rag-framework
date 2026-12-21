@@ -33,8 +33,12 @@ Fixed definitions the fields refer to:
   never to the answer and never before ranking. "Rounded down" in a trimmed mean
   is about the number of records dropped, nothing else.
 * Numeric questions slice by region and month range only.
-* Attribution: the wording says "the same months in other years", so the
-  baseline lists every year of the table except the target year.
+* Attribution: the wording asks about the average per sales record against "the
+  same months in other years", so the aggregation is ``mean`` or
+  ``trimmed_mean`` and the baseline lists every year of the table except the
+  target year.
+* An attribution window of several months is one value: the statistic over all its records
+  together, and likewise for the same months of each baseline year.
 """
 
 from __future__ import annotations
@@ -131,6 +135,7 @@ class QuestionSpec(_Strict):
             need(any(y != int(self.months.start[:4]) for y in self.baseline.years),
                  "the baseline needs a year other than the target year")
         if self.kind == "attribution":
+            need(self.aggregation in ("mean", "trimmed_mean"), "the wording asks for an average")
             target = int(self.months.start[:4])
             need(self.baseline.years == [y for y in range(FIRST_YEAR, LAST_YEAR + 1) if y != target],
                  "attribution compares with every other year")

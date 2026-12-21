@@ -8,6 +8,7 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
@@ -25,6 +26,7 @@ def _load(name: str):
 lab = _load("label_schema")
 qs = _load("question_spec")
 tpl = _load("question_templates")
+ms = _load("measures")
 
 
 def _lines(name: str) -> list[str]:
@@ -72,19 +74,19 @@ def test_localization_wording_states_every_choice():
 
 
 def test_attribution_wording_is_natural():
-    """User ruling on Q.7 item 3: no statistic, no formula."""
+    """User rulings: an average per record; no trimming, formula or quality hint."""
     ending = (" If it did, what reason do the documents record for the change? If there was no noticeable "
               "change, say so. If there was a change but the documents record no reason for it, say that "
               "no recorded reason was found.")
     assert tpl.render_question(BY_ID["dev-att-0001"]) == (
-        "Did revenue for the North region in May 2018 change noticeably compared with the same month "
-        "in other years?" + ending)
+        "Did the average revenue per sales record for the North region in May 2018 change noticeably "
+        "compared with the same month in other years?" + ending)
     wider = qs.parse_spec(json.dumps({**_raw("dev-att-0001"), "measure": "units", "region": None,
                                       "months": {"start": "2018-05", "end": "2018-07"}}))
     assert tpl.render_question(wider) == (
-        "Did units sold for all regions combined from May 2018 through July 2018 change noticeably "
-        "compared with the same months in other years?" + ending)
-    other_statistic = qs.parse_spec(json.dumps({**_raw("dev-att-0001"), "aggregation": "median",
+        "Did the average units sold per sales record for all regions combined from May 2018 through "
+        "July 2018 change noticeably compared with the same months in other years?" + ending)
+    other_statistic = qs.parse_spec(json.dumps({**_raw("dev-att-0001"), "aggregation": "mean",
                                                 "trim_share_each_tail": None}))
     assert tpl.render_question(other_statistic) == tpl.render_question(BY_ID["dev-att-0001"])
 
@@ -118,6 +120,7 @@ def _raw(spec_id: str) -> dict:
     ("dev-num-0001", {"region": "Northwest"}),
     ("dev-num-0002", {"measure": "revenue"}),
     ("dev-loc-0001", {"baseline": None}),
+    ("dev-att-0001", {"aggregation": "median", "trim_share_each_tail": None}),
     ("dev-att-0001", {"baseline": {"years": [2017, 2019], "combine": "mean"}}),
     ("dev-att-0001", {"baseline": {"years": [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024], "combine": "mean"}}),
     ("dev-loc-0001", {"aggregation": "sum", "trim_share_each_tail": None}),
@@ -187,3 +190,32 @@ def test_filter_semantics():
     assert lab.matches(untimed, window=may, include_untimed=True)
     with pytest.raises(ValueError):
         lab.matches(north, region="Mars")
+
+
+def _window_table(target_values, other_values):
+    """Invented rows: May and June of 2017-2019 for one region, 2018 the target."""
+    rows = [("North", f"{y}-{mo}", v) for y in (2017, 2018, 2019) for mo in ("05", "06")
+            for v in (target_values if y == 2018 else other_values)]
+    region, month, revenue = zip(*rows)
+    return {"region": np.array(region), "month": np.array(month), "revenue": np.array(revenue, dtype=float)}
+
+
+def test_window_checks_use_the_ruled_readings():
+    flat = _window_table([100.0] * 20, [100.0] * 20)
+    # One outlier in twenty: it moves the plain mean, not the 5% trimmed mean.
+    spiked = _window_table([100.0] * 19 + [1000.0], [100.0] * 20)
+    args = dict(measure="revenue", region="North", months=["2018-05", "2018-06"], years=[2017, 2019],
+                trim_share=0.05)
+    devs = ms.window_deviations({"clean": flat, "dirty": spiked}, **args)
+    assert len(devs) == 6 and not any(k[:2] == ("dirty", "mean") for k in devs)
+    assert ms.shows_no_change(devs, theta=0.0)
+
+    raised = _window_table([110.0] * 20, [100.0] * 20)
+    devs = ms.window_deviations({"clean": raised, "dirty": raised}, **args)
+    assert ms.shows_change(devs, tau=0.05, sign=1) and not ms.shows_change(devs, tau=0.05, sign=-1)
+    assert not ms.shows_no_change(devs, theta=0.03)
+    # One reading short of the threshold is enough to fail.
+    devs = ms.window_deviations({"clean": raised, "dirty": flat}, **args)
+    assert not ms.shows_change(devs, tau=0.05, sign=1) and not ms.shows_no_change(devs, theta=0.03)
+    with pytest.raises(ValueError):
+        ms.shows_change(devs, tau=0.05, sign=0)

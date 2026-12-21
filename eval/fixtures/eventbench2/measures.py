@@ -14,6 +14,10 @@ import numpy as np
 
 Cell = tuple[str, str]  # (region, "YYYY-MM")
 _TIE_DIGITS = 12
+#: (table, statistic) pairs an attribution window is checked under; the plain
+#: mean on the dirty table is left out on purpose (user ruling, 2026-12-21).
+WINDOW_READINGS = (("clean", "mean"), ("clean", "trimmed_mean"), ("dirty", "trimmed_mean"))
+BASELINE_COMBINES = ("mean", "median")
 
 
 def aggregate(values: Sequence[float], aggregation: str, *, trim_share: float | None = None) -> float:
@@ -76,3 +80,43 @@ def lead_ratio(deviations: Mapping[Cell, float], target: Cell) -> float:
 
 def passes_observation_gate(deviations: Mapping[Cell, float], target: Cell, *, tau: float, lam: float) -> bool:
     return abs(deviations[target]) >= tau and lead_ratio(deviations, target) >= lam
+
+
+def window_deviations(
+    tables: Mapping[str, Mapping[str, np.ndarray]], measure: str, *, region: str | None,
+    months: Sequence[str], years: Sequence[int], trim_share: float,
+) -> dict[tuple[str, str, str], float]:
+    """An attribution window's deviation under every reading it is checked under.
+
+    ``tables`` holds "clean" and "dirty", each with ``region``, ``month`` and the
+    measure columns. ``months`` are the target "YYYY-MM" values, ``years`` the
+    baseline years. The records of a window are pooled before aggregating.
+    Keys are (table, statistic, combine).
+    """
+    out = {}
+    for table, stat in WINDOW_READINGS:
+        data = tables[table]
+        in_region = np.ones(len(data["month"]), bool) if region is None else data["region"] == region
+
+        def value(window: list[str]) -> float:
+            rows = in_region & np.isin(data["month"], window)
+            return aggregate(data[measure][rows], stat, trim_share=trim_share if stat == "trimmed_mean" else None)
+
+        target = value(list(months))
+        base = [value([f"{y}{month[4:]}" for month in months]) for y in years]
+        for combine in BASELINE_COMBINES:
+            baseline = {"mean": np.mean, "median": np.median}[combine](base)
+            out[(table, stat, combine)] = float(target / baseline - 1.0)
+    return out
+
+
+def shows_no_change(deviations: Mapping[tuple, float], *, theta: float) -> bool:
+    """Within ``theta`` under every reading."""
+    return all(abs(v) <= theta for v in deviations.values())
+
+
+def shows_change(deviations: Mapping[tuple, float], *, tau: float, sign: int) -> bool:
+    """At least ``tau`` in the direction ``sign`` (+1 up, -1 down) under every reading."""
+    if sign not in (1, -1):
+        raise ValueError("sign is +1 or -1")
+    return all(sign * v >= tau for v in deviations.values())

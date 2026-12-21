@@ -26,6 +26,7 @@ from rag.core.interfaces.trace_store import BaseTraceStore
 from rag.core.interfaces.vector_index import BaseVectorIndex
 from rag.eval.split_guard import assert_not_test_probe_query
 from rag.infra.indexes.rrf_fusion import RRFFusion
+from rag.pipelines.retrieval_params import RetrievalParams
 
 logger = logging.getLogger(__name__)
 
@@ -256,8 +257,11 @@ class QueryPipeline:
         answer_composer: Optional BasicAnswerComposer (or compatible) instance.
             When provided, the pipeline calls ``compose()`` after reranking and
             attaches the Answer + AnswerTrace to the QueryResult.
-        top_k: Number of candidates to retrieve per index. Defaults to 10.
+        top_k: Number of results to return. Without ``params`` it also sizes
+            every candidate pool. Defaults to 10.
         rrf_k: Smoothing constant for RRF fusion. Defaults to 60.
+        params: Opt-in candidate-pool sizes (see ``retrieval_params``). When
+            given, its ``rrf_k`` replaces the ``rrf_k`` argument.
     """
 
     def __init__(
@@ -270,6 +274,7 @@ class QueryPipeline:
         answer_composer=None,
         top_k: int = 10,
         rrf_k: int = 60,
+        params: Optional[RetrievalParams] = None,
     ) -> None:
         self._keyword_index = keyword_index
         self._vector_index = vector_index
@@ -278,7 +283,8 @@ class QueryPipeline:
         self._answer_composer = answer_composer
         self._trace_store = trace_store
         self._top_k = top_k
-        self._fusion = RRFFusion(k=rrf_k)
+        self._params = params
+        self._fusion = RRFFusion(k=params.rrf_k if params else rrf_k)
 
     def query(self, query: str, collection: Optional[str] = None) -> QueryResult:
         """Run the full hybrid retrieval pipeline for a query string.
@@ -309,10 +315,10 @@ class QueryPipeline:
         assert_not_test_probe_query(query, context="QueryPipeline.query")
 
         start = time.monotonic()
-        run_id = self._trace_store.save_run(
-            run_type="query",
-            metadata={"query": query, "top_k": self._top_k, "collection": collection},
-        )
+        metadata = {"query": query, "top_k": self._top_k, "collection": collection}
+        if self._params is not None:
+            metadata["retrieval_params"] = self._params.as_dict()
+        run_id = self._trace_store.save_run(run_type="query", metadata=metadata)
 
         try:
             result = self._run(query, run_id, collection=collection)
@@ -344,9 +350,17 @@ class QueryPipeline:
         Returns:
             Populated QueryResult on success.
         """
+        # Stage sizes. Without params all of them equal top_k (V1 behaviour).
+        bm25_k = vector_k = pool_k = rerank_k = self._top_k
+        if self._params is not None:
+            bm25_k = max(self._params.bm25_top_k, self._top_k)
+            vector_k = max(self._params.vector_top_k, self._top_k)
+            pool_k = max(self._params.fusion_pool_size, self._top_k)
+            rerank_k = self._params.rerank_top_k
+
         # 1. BM25 retrieval (optionally pre-filtered by collection)
         bm25_results = self._keyword_index.search(
-            query, top_k=self._top_k, collection=collection
+            query, top_k=bm25_k, collection=collection
         )
         logger.debug("BM25 returned %d candidates.", len(bm25_results))
 
@@ -355,7 +369,7 @@ class QueryPipeline:
         if self._vector_index is not None and self._embedding_provider is not None:
             query_vec = self._embedding_provider.embed([query])[0]
             vector_results = self._vector_index.search(
-                query_vec, top_k=self._top_k, collection=collection
+                query_vec, top_k=vector_k, collection=collection
             )
             logger.debug("Vector search returned %d candidates.", len(vector_results))
 
@@ -365,7 +379,7 @@ class QueryPipeline:
         # 4. RRF fusion — feed original ranked lists for correct rank positions
         ranked_lists = [l for l in [bm25_results, vector_results] if l]
         if ranked_lists:
-            fused = self._fusion.fuse(ranked_lists)[: self._top_k]
+            fused = self._fusion.fuse(ranked_lists)[:pool_k]
         else:
             fused = []
 
@@ -388,7 +402,7 @@ class QueryPipeline:
         # 6. Optional rerank stage
         final_candidates = fused
         if self._reranker is not None and fused:
-            final_candidates = self._reranker.rerank(query, fused, top_k=self._top_k)
+            final_candidates = self._reranker.rerank(query, fused, top_k=rerank_k)
             post_rerank_ids = [c.chunk_id for c in final_candidates]
             self._trace_store.save_run(
                 run_type="query_post_rerank",
@@ -405,6 +419,10 @@ class QueryPipeline:
                 len(final_candidates),
                 type(self._reranker).__name__,
             )
+
+        # The pool can be larger than what was asked for; cut to top_k last,
+        # after filtering and reranking.
+        final_candidates = final_candidates[: self._top_k]
 
         # 7. Build citations
         citations = _build_citations(final_candidates)

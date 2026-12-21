@@ -3,6 +3,12 @@
 The wording carries every choice in the spec and nothing else: no answer
 format (that is added by the harness, not yet ruled) and no hint about data
 quality or cleaning.
+
+One exception to "every choice" (V2 handoff 2.7 #35): numeric questions do not
+say that empty values are left out. Their reference answer comes from the clean
+table, which has none, so on the dirty table the sentence would push sums too
+low and discourage filling. The spec field and the reference algorithm are
+unchanged; localization and attribution questions keep the sentence.
 """
 
 from __future__ import annotations
@@ -11,7 +17,7 @@ from decimal import Decimal
 
 from question_spec import QuestionSpec
 
-TEMPLATE_VERSION = "eventbench2.templates/0.1-proposal"
+TEMPLATE_VERSION = "eventbench2.templates/0.2-proposal"
 
 _MONTHS_EN = ("January", "February", "March", "April", "May", "June", "July", "August",
               "September", "October", "November", "December")
@@ -57,7 +63,7 @@ def _statistic(spec: QuestionSpec) -> str:
 def _rules(spec: QuestionSpec) -> list[str]:
     zh = spec.language == "zh"
     out = []
-    if spec.missing_values == "exclude":
+    if spec.missing_values == "exclude" and spec.kind != "numeric":
         column = spec.measure
         out.append(f"计算时不计{ {'revenue': '收入', 'units': '销量'}[column]}为空的记录。" if zh else
                    f"Leave out records whose {column} value is empty.")

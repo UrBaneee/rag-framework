@@ -45,8 +45,22 @@ def test_examples_validate_and_render_deterministically():
 def test_numeric_wording_is_exact():
     assert tpl.render_question(BY_ID["dev-num-0001"]) == (
         "What is the total revenue for the South region from February 2018 through April 2018? "
-        "Leave out records whose revenue value is empty. Give the answer to 2 decimal places (round half to even).")
+        "Give the answer to 2 decimal places (round half to even).")
     assert tpl.render_question(BY_ID["dev-num-0002"]) == "2018 年 2 月，全部地区合计的销售记录条数是多少？答案取整数。"
+
+
+def test_numeric_wording_never_says_what_to_do_with_empty_values():
+    """2.7 #35; the spec still records the rule for the reference algorithm."""
+    for aggregation, share in (("sum", None), ("mean", None), ("median", None), ("trimmed_mean", 0.05)):
+        for language in ("en", "zh"):
+            spec = qs.parse_spec(json.dumps({**_raw("dev-num-0001"), "aggregation": aggregation,
+                                             "trim_share_each_tail": share, "language": language}))
+            text = tpl.render_question(spec)
+            assert spec.missing_values == "exclude"
+            assert "empty" not in text.lower() and "为空" not in text, text
+    for spec_id in ("dev-loc-0001", "dev-loc-0002", "dev-att-0001"):
+        text = tpl.render_question(BY_ID[spec_id])
+        assert "value is empty" in text or "为空的记录" in text
 
 
 def test_localization_wording_states_every_choice():

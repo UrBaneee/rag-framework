@@ -55,13 +55,14 @@ def _language_filter(
     there was genuine token overlap (e.g. a named entity like "GPT-4" appearing
     in both), so we keep it.
 
-    ``min_results`` ensures we never return an empty list — the best-scoring
-    candidates are kept as fallback even if they would otherwise be filtered.
+    When fewer than ``min_results`` candidates survive, the best-scoring ones
+    are kept anyway, so with the default of 1 a non-empty input never comes back
+    empty. ``min_results=0`` turns that backstop off (RAG-4).
 
     Args:
         query: Raw query string.
         candidates: RRF-fused candidates in ranked order.
-        min_results: Minimum number of candidates to always retain.
+        min_results: Minimum number of candidates to retain; 0 disables.
 
     Returns:
         Filtered candidate list, length >= min(min_results, len(candidates)).
@@ -262,6 +263,8 @@ class QueryPipeline:
         rrf_k: Smoothing constant for RRF fusion. Defaults to 60.
         params: Opt-in candidate-pool sizes (see ``retrieval_params``). When
             given, its ``rrf_k`` replaces the ``rrf_k`` argument.
+        min_results: How many candidates the language filter must leave. The
+            default 1 is V1 behaviour; 0 allows an empty result (RAG-4).
     """
 
     def __init__(
@@ -275,7 +278,11 @@ class QueryPipeline:
         top_k: int = 10,
         rrf_k: int = 60,
         params: Optional[RetrievalParams] = None,
+        min_results: int = 1,
     ) -> None:
+        if min_results < 0:
+            raise ValueError(f"min_results must be >= 0, got {min_results}")
+        self._min_results = min_results
         self._keyword_index = keyword_index
         self._vector_index = vector_index
         self._embedding_provider = embedding_provider
@@ -318,6 +325,8 @@ class QueryPipeline:
         metadata = {"query": query, "top_k": self._top_k, "collection": collection}
         if self._params is not None:
             metadata["retrieval_params"] = self._params.as_dict()
+        if self._min_results != 1:
+            metadata["min_results"] = self._min_results
         run_id = self._trace_store.save_run(run_type="query", metadata=metadata)
 
         try:
@@ -385,7 +394,7 @@ class QueryPipeline:
 
         # 4b. Language filter — remove cross-language candidates that have no
         # keyword overlap (zero BM25) and don't share the query's script.
-        fused = _language_filter(query, fused, min_results=1)
+        fused = _language_filter(query, fused, min_results=self._min_results)
 
         # 5. Record pre-rerank order in trace
         pre_rerank_ids = [c.chunk_id for c in fused]

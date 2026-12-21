@@ -29,8 +29,8 @@ class Candidate(BaseModel):
         display_text: Human-readable text for citation and UI display.
         stable_text: Canonicalised text (used for reranking against query).
         bm25_score: Raw BM25 score, or None if not retrieved by BM25.
-        vector_score: Cosine similarity score, or None if not retrieved by
-            vector search.
+        vector_score: Negated squared L2 distance from the FAISS index (higher
+            is closer; not a cosine), or None if not retrieved by vector search.
         rrf_score: Reciprocal Rank Fusion score after fusion step.
         rerank_score: Cross-encoder or LLM rerank score, or None if
             reranking was skipped.

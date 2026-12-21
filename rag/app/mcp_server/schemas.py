@@ -7,6 +7,8 @@ from typing import Any, Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from rag.core.contracts.candidate import Candidate
+
 # ---------------------------------------------------------------------------
 # Shared retrieval config enums (定案 #7)
 #
@@ -432,6 +434,44 @@ class ChunkResult(BaseModel):
     content: str
     score: float
     metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class RetrievalScores(BaseModel):
+    """Per-result relevance signals for the agent-facing retrieval tool (RAG-4).
+
+    Not part of ``retrieve`` / ``retrieve_with_metadata``, whose response shape
+    is unchanged. There is deliberately no relevance threshold in rag: the
+    caller judges these.
+
+    Attributes:
+        rrf_score: Fusion score. Depends on ranks only, so it says nothing about
+            how relevant the best result is.
+        bm25_score: Raw BM25 score. 0 means no query term matched (up to
+            BM25's own IDF quirks on tiny corpora); null means the chunk was
+            not among BM25's candidates.
+        vector_score: Negated squared L2 distance, higher is closer; null when
+            the chunk was not among the vector candidates or no vector search
+            ran. Not a cosine: it converts as ``1 + vector_score / 2`` only for
+            unit-length embeddings.
+        retrieval_source: ``"bm25_only"``, ``"vector_only"`` or ``"both"``.
+        rerank_score: Reranker score, or null when no reranker ran.
+    """
+
+    rrf_score: float
+    bm25_score: Optional[float] = None
+    vector_score: Optional[float] = None
+    retrieval_source: Literal["bm25_only", "vector_only", "both"]
+    rerank_score: Optional[float] = None
+
+    @classmethod
+    def from_candidate(cls, candidate: Candidate) -> "RetrievalScores":
+        return cls(
+            rrf_score=candidate.rrf_score,
+            bm25_score=candidate.bm25_score,
+            vector_score=candidate.vector_score,
+            retrieval_source=candidate.source_label,
+            rerank_score=candidate.rerank_score,
+        )
 
 
 class RetrieveOutput(BaseModel):

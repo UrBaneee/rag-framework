@@ -447,12 +447,14 @@ class RetrievalScores(BaseModel):
         rrf_score: Fusion score. Depends on ranks only, so it says nothing about
             how relevant the best result is.
         bm25_score: Raw BM25 score. 0 means no query term matched (up to
-            BM25's own IDF quirks on tiny corpora); null means the chunk was
-            not among BM25's candidates.
-        vector_score: Negated squared L2 distance, higher is closer; null when
-            the chunk was not among the vector candidates or no vector search
-            ran. Not a cosine: it converts as ``1 + vector_score / 2`` only for
+            BM25's own IDF quirks on tiny corpora).
+        vector_score: Negated squared L2 distance, higher is closer. Not a
+            cosine: it converts as ``1 + vector_score / 2`` only for
             unit-length embeddings.
+
+    A null score on a pipeline ``Candidate`` means that search did not put the
+    chunk in its candidate list. The agent-facing core (``agent_retrieval``)
+    fills both, so there null only means no vector search ran.
         retrieval_source: ``"bm25_only"``, ``"vector_only"`` or ``"both"``.
         rerank_score: Reranker score, or null when no reranker ran.
     """

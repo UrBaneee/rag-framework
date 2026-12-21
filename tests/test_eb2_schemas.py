@@ -1,4 +1,4 @@
-"""Label schema (frozen, 2.7 #38) and proposed question spec, on invented data only."""
+"""Label schema (2.7 #38), question spec and templates, on invented data only."""
 
 from __future__ import annotations
 
@@ -46,30 +46,58 @@ def test_numeric_wording_is_exact():
     assert tpl.render_question(BY_ID["dev-num-0001"]) == (
         "What is the total revenue for the South region from February 2018 through April 2018? "
         "Give the answer to 2 decimal places (round half to even).")
-    assert tpl.render_question(BY_ID["dev-num-0002"]) == "2018 年 2 月，全部地区合计的销售记录条数是多少？答案取整数。"
+    assert tpl.render_question(BY_ID["dev-num-0002"]) == (
+        "What is the number of sales records for all regions combined in February 2018? "
+        "Answer with a whole number.")
 
 
 def test_numeric_wording_never_says_what_to_do_with_empty_values():
     """2.7 #35; the spec still records the rule for the reference algorithm."""
     for aggregation, share in (("sum", None), ("mean", None), ("median", None), ("trimmed_mean", 0.05)):
-        for language in ("en", "zh"):
-            spec = qs.parse_spec(json.dumps({**_raw("dev-num-0001"), "aggregation": aggregation,
-                                             "trim_share_each_tail": share, "language": language}))
-            text = tpl.render_question(spec)
-            assert spec.missing_values == "exclude"
-            assert "empty" not in text.lower() and "为空" not in text, text
-    for spec_id in ("dev-loc-0001", "dev-loc-0002", "dev-att-0001"):
-        text = tpl.render_question(BY_ID[spec_id])
-        assert "value is empty" in text or "为空的记录" in text
+        spec = qs.parse_spec(json.dumps({**_raw("dev-num-0001"), "aggregation": aggregation,
+                                         "trim_share_each_tail": share}))
+        assert spec.missing_values == "exclude"
+        assert "empty" not in tpl.render_question(spec).lower()
+    for spec_id in ("dev-loc-0001", "dev-loc-0002"):
+        assert "value is empty" in tpl.render_question(BY_ID[spec_id])
 
 
 def test_localization_wording_states_every_choice():
     text = tpl.render_question(BY_ID["dev-loc-0001"])
-    for needle in ("2018 年 1 月至 2018 年 3 月", "截尾均值", "5%", "向下取整", "2017、2019", "平均值",
-                   "绝对值最大", "正负号", "并列", "没有找到记载的原因", "为空"):
+    for needle in ("from January 2018 through March 2018", "trimmed mean", "5%", "rounded down", "2017, 2019",
+                   "the mean of", "absolute value", "up or down", "exact tie", "no recorded reason", "is empty"):
         assert needle in text, needle
     one_region = tpl.render_question(BY_ID["dev-loc-0002"])
     assert "take each month separately" in one_region and "alphabetically" not in one_region
+
+
+def test_attribution_wording_is_natural():
+    """User ruling on Q.7 item 3: no statistic, no formula."""
+    ending = (" If it did, what reason do the documents record for the change? If there was no noticeable "
+              "change, say so. If there was a change but the documents record no reason for it, say that "
+              "no recorded reason was found.")
+    assert tpl.render_question(BY_ID["dev-att-0001"]) == (
+        "Did revenue for the North region in May 2018 change noticeably compared with the same month "
+        "in other years?" + ending)
+    wider = qs.parse_spec(json.dumps({**_raw("dev-att-0001"), "measure": "units", "region": None,
+                                      "months": {"start": "2018-05", "end": "2018-07"}}))
+    assert tpl.render_question(wider) == (
+        "Did units sold for all regions combined from May 2018 through July 2018 change noticeably "
+        "compared with the same months in other years?" + ending)
+    other_statistic = qs.parse_spec(json.dumps({**_raw("dev-att-0001"), "aggregation": "median",
+                                                "trim_share_each_tail": None}))
+    assert tpl.render_question(other_statistic) == tpl.render_question(BY_ID["dev-att-0001"])
+
+
+def test_questions_are_english_only():
+    with pytest.raises(ValidationError):
+        qs.parse_spec(json.dumps({**_raw("dev-num-0001"), "language": "zh"}))
+    assert all(tpl.render_question(s).isascii() for s in SPECS)
+
+
+def test_versions():
+    assert qs.SCHEMA_VERSION == "eventbench2.question_spec/1"
+    assert tpl.TEMPLATE_VERSION == "eventbench2.templates/1"
 
 
 def _raw(spec_id: str) -> dict:
@@ -90,6 +118,8 @@ def _raw(spec_id: str) -> dict:
     ("dev-num-0001", {"region": "Northwest"}),
     ("dev-num-0002", {"measure": "revenue"}),
     ("dev-loc-0001", {"baseline": None}),
+    ("dev-att-0001", {"baseline": {"years": [2017, 2019], "combine": "mean"}}),
+    ("dev-att-0001", {"baseline": {"years": [2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024], "combine": "mean"}}),
     ("dev-loc-0001", {"aggregation": "sum", "trim_share_each_tail": None}),
     ("dev-loc-0001", {"months": {"start": "2018-11", "end": "2019-01"}}),
     ("dev-loc-0001", {"baseline": {"years": [2018], "combine": "mean"}}),

@@ -1,6 +1,7 @@
-"""Question specification for the event benchmark and the numeric set. PROPOSAL, NOT FROZEN.
+"""Question specification for the event benchmark and the numeric set.
 
-Version ``0.3-proposal`` (V2 handoff 2.6 (b), 2.7 #3, #13, #16, #37). One spec is
+Version 1 (V2 handoff 2.6 (b), 2.7 #3, #13, #16, #35, #37), frozen once the
+handoff records it with this file's hash. Questions are in English. One spec is
 the single source for the question wording (``question_templates.py``), the
 reference values on the clean and dirty tables (R4a-2) and the scorer
 (maeda-owner).
@@ -28,7 +29,12 @@ Fixed definitions the fields refer to:
 * Localization: candidate cells are (region in scope) x (month in the range).
   Rank by |deviation|; the sign gives the direction; an exact tie goes to the
   earlier month, then to the region name first in alphabetical order.
-* ``rounding`` applies to the final reference value only, never to the answer.
+* ``rounding`` applies to the final reference value of a numeric question only,
+  never to the answer and never before ranking. "Rounded down" in a trimmed mean
+  is about the number of records dropped, nothing else.
+* Numeric questions slice by region and month range only.
+* Attribution: the wording says "the same months in other years", so the
+  baseline lists every year of the table except the target year.
 """
 
 from __future__ import annotations
@@ -39,7 +45,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-SCHEMA_VERSION = "eventbench2.question_spec/0.3-proposal"
+SCHEMA_VERSION = "eventbench2.question_spec/1"
 FIRST_YEAR, LAST_YEAR = 2017, 2024  # the 8-year table
 Region = Literal["Central", "East", "North", "South", "West"]
 _MONTH = r"^20(1[7-9]|2[0-4])-(0[1-9]|1[0-2])$"
@@ -81,9 +87,9 @@ class Tolerance(_Strict):
 
 
 class QuestionSpec(_Strict):
-    schema_version: Literal["eventbench2.question_spec/0.3-proposal"]
+    schema_version: Literal["eventbench2.question_spec/1"]
     spec_id: str = Field(pattern=r"^(dev|test)-(num|loc|att)-[0-9]{4}$")
-    language: Literal["en", "zh"]
+    language: Literal["en"]
     kind: Literal["numeric", "localization", "attribution"]
     measure: Literal["revenue", "units"] | None
     aggregation: Literal["sum", "mean", "median", "trimmed_mean", "count"]
@@ -124,6 +130,10 @@ class QuestionSpec(_Strict):
             need(self.months.start[:4] == self.months.end[:4], "the target range stays inside one year")
             need(any(y != int(self.months.start[:4]) for y in self.baseline.years),
                  "the baseline needs a year other than the target year")
+        if self.kind == "attribution":
+            target = int(self.months.start[:4])
+            need(self.baseline.years == [y for y in range(FIRST_YEAR, LAST_YEAR + 1) if y != target],
+                 "attribution compares with every other year")
         if self.kind == "localization":
             need(self.region is None or self.months.start != self.months.end,
                  "localization needs at least two candidate cells")

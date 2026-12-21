@@ -165,3 +165,34 @@ class TestConfig:
         del section["fusion_pool_size"]
         with pytest.raises(ValueError, match="fusion_pool_size"):
             RetrievalParams.from_config(section)
+
+
+class TestCallers:
+    """The two real callers opt in explicitly; by default nothing changes."""
+
+    @pytest.fixture()
+    def corpus(self, tmp_path):
+        from rag.app.mcp_server.schemas import IngestToolInput
+        from rag.app.mcp_server.server import rag_ingest
+
+        doc = tmp_path / "doc.txt"
+        doc.write_text("The west region warehouse moved in December.")
+        paths = {"db_path": str(tmp_path / "rag.db"), "index_dir": str(tmp_path / "idx")}
+        assert rag_ingest(IngestToolInput(source_path=str(doc), **paths)).error is None
+        return paths
+
+    def test_shared_retrieval_core_passes_the_opt_ins(self, corpus):
+        from rag.app.mcp_server.schemas import RetrieveInput
+        from rag.app.mcp_server.server import _run_retrieval
+
+        request = RetrieveInput(query="仓库搬迁", **corpus)
+        assert len(_run_retrieval(request).query_result.candidates) == 1
+        opted = _run_retrieval(request, params=PARAMS, min_results=0)
+        assert opted.query_result.candidates == []
+
+    def test_wiring_builds_the_pipeline_with_or_without_params(self, corpus):
+        from rag.app.mcp_server.wiring import build_query_pipeline
+
+        common = {**corpus, "top_k": 5, "enable_generation": False}
+        assert build_query_pipeline(**common)._params is None
+        assert build_query_pipeline(**common, retrieval_params=PARAMS)._params == PARAMS

@@ -13,7 +13,7 @@ import logging
 import os
 import sys
 from dataclasses import dataclass
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from mcp.server.fastmcp import FastMCP
 
@@ -38,6 +38,9 @@ from rag.app.mcp_server.schemas import (
     SyncSourceToolOutput,
 )
 from rag.app.mcp_server.wiring import build_ingest_pipeline, build_query_pipeline
+
+if TYPE_CHECKING:
+    from rag.pipelines.retrieval_params import RetrievalParams
 
 logger = logging.getLogger(__name__)
 
@@ -436,8 +439,16 @@ class _RetrievalResolution:
     degraded_reason: Optional[str]
 
 
-def _run_retrieval(input: RetrieveInput) -> _RetrievalResolution:
+def _run_retrieval(
+    input: RetrieveInput,
+    *,
+    params: Optional["RetrievalParams"] = None,
+    min_results: int = 1,
+) -> _RetrievalResolution:
     """Shared retrieval logic used by retrieve and retrieve_with_metadata.
+
+    ``params`` and ``min_results`` are opt-ins for the agent-facing tool; the
+    two existing tools leave them at their defaults (see ``QueryPipeline``).
 
     Raises:
         InvalidCollectionError: ``input.collection`` was given but no
@@ -498,6 +509,8 @@ def _run_retrieval(input: RetrieveInput) -> _RetrievalResolution:
         answer_composer=None,   # retrieval only, no LLM
         reranker=reranker,
         top_k=input.top_k,
+        params=params,
+        min_results=min_results,
     )
     result = pipeline.query(input.query, collection=input.collection)
 

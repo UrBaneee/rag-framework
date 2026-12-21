@@ -114,6 +114,15 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Reranker provider for retrieval. Defaults to 'server_default'.",
     )
     parser.add_argument(
+        "--retrieval-params",
+        default="off",
+        dest="retrieval_params",
+        choices=["off", "settings"],
+        help="'settings' sizes the candidate pools from the retrieval section "
+             "of configs/settings.yaml (RAG-2) and prints the values used. "
+             "Defaults to 'off': every pool equals --top-k, as before.",
+    )
+    parser.add_argument(
         "--split",
         choices=["dev", "test", "all"],
         default="dev",
@@ -204,6 +213,7 @@ def _run_queries(
     top_k: int,
     embedding_provider: str = "server_default",
     reranker_provider: str = "server_default",
+    retrieval_params: Any = None,
 ) -> list[dict]:
     """Run each suite entry through the query pipeline and collect results.
 
@@ -218,6 +228,7 @@ def _run_queries(
             retrieve tools (R2's "评测入口" shares config resolution too).
         reranker_provider: ``"server_default"``, ``"none"``, or an explicit
             reranker key.
+        retrieval_params: Opt-in candidate-pool sizes (``RetrievalParams``).
 
     Returns:
         List of result dicts suitable for ``run_eval()``.
@@ -240,6 +251,7 @@ def _run_queries(
         enable_generation=False,  # skip LLM generation in eval
         embedding_provider=embedding_provider,
         reranker_provider=reranker_provider,
+        retrieval_params=retrieval_params,
     )
 
     results = []
@@ -449,6 +461,13 @@ def main(argv: list[str] | None = None) -> int:
         else contextlib.nullcontext()
     )
 
+    retrieval_params = None
+    if args.retrieval_params == "settings":
+        from rag.pipelines.retrieval_params import load_retrieval_params
+
+        retrieval_params = load_retrieval_params()
+        print(f"Retrieval params (top_k={args.top_k}): {retrieval_params.as_dict()}")
+
     # Run queries
     try:
         with reveal:
@@ -459,6 +478,7 @@ def main(argv: list[str] | None = None) -> int:
                 top_k=args.top_k,
                 embedding_provider=args.embedding_provider,
                 reranker_provider=args.reranker_provider,
+                retrieval_params=retrieval_params,
             )
     except Exception as exc:
         print(f"Error: unexpected failure during query execution: {exc}", file=sys.stderr)

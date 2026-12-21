@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from rag.pipelines.retrieval_params import RetrievalParams
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +111,7 @@ def build_query_pipeline(
     enable_generation: bool = True,
     reranker_provider: Optional[str] = "server_default",
     reranker_model: str = "",
+    retrieval_params: Optional["RetrievalParams"] = None,
 ):
     """Instantiate and return a configured QueryPipeline.
 
@@ -130,6 +134,7 @@ def build_query_pipeline(
             reranker key, or None (legacy — treated as ``"server_default"``).
         reranker_model: Model identifier for the reranker, or ``""`` to use
             the resolved provider's own default.
+        retrieval_params: Opt-in candidate-pool sizes; None keeps V1 behaviour.
 
     Returns:
         Configured ``QueryPipeline`` instance.
@@ -192,4 +197,5 @@ def build_query_pipeline(
         answer_composer=composer,
         reranker=reranker,
         top_k=top_k,
+        params=retrieval_params,
     )

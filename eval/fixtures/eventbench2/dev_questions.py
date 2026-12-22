@@ -6,9 +6,12 @@ Built from a development plan (``event_slots.py --split dev``):
 * ``question_specs.jsonl``: one ``eventbench2.question_spec/1`` record per
   question: an attribution question for every one of the 15 slots and a
   localization question for every event that has a localization scope.
-* ``truth.jsonl``: what maeda-owner's ``judge_events.py`` reads. A documented
-  event has no ``cause`` key until ``--causes`` supplies it, so that a judging
-  run without causes is refused.
+* ``truth.jsonl``: what maeda-owner's ``judge_events.py`` reads. Until
+  ``--written`` supplies them, it has no ``cause``, ``evidence_docs`` or
+  ``distractor_docs`` keys, so that a judging run without causes is refused.
+  Documents are named twice, ``doc_id`` for the second version and
+  ``source_file`` for the first. The distractors of a question are the three
+  distractor roles written for its own slot.
 * ``slot_data.json``: the only slot information the document writer gets. It
   has no ids, magnitudes or localization membership, and does not tell an
   unrecorded event from a "no change" slot.
@@ -18,7 +21,7 @@ Development data only.
 Usage::
 
     python dev_questions.py --plan data/eventbench2/dev_seed1/plan.json --out dev
-    python dev_questions.py --plan <plan.json> --causes <causes.json> --out dev
+    python dev_questions.py --plan <plan.json> --written <check_corpus.py --out dir> --out dev
 """
 
 from __future__ import annotations
@@ -73,18 +76,38 @@ def slot_data(plan: Mapping) -> list[dict]:
     return out
 
 
-def build(plan: Mapping, causes: Mapping[str, str] | None = None) -> tuple[list[QuestionSpec], list[dict]]:
-    """``(specs, truth rows)``; ``causes`` maps a writer ref to the recorded cause."""
+DISTRACTOR_ROLES = ("other_matter", "other_time", "other_region")
+
+
+def _documents(roles: list[Mapping], ref: str, wanted: tuple[str, ...]) -> list[dict]:
+    ids = sorted(r["doc_id"] for r in roles if r["slot"] == ref and r["role"] in wanted)
+    return [{"doc_id": i, "source_file": f"{i}.txt"} for i in ids]
+
+
+def build(
+    plan: Mapping, causes: Mapping[str, str] | None = None, roles: list[Mapping] | None = None
+) -> tuple[list[QuestionSpec], list[dict]]:
+    """``(specs, truth rows)``. Both or neither of ``causes`` (writer ref to the
+    recorded cause) and ``roles`` (the checker's ``roles.jsonl``)."""
     ref_of = {s["id"]: ref for ref, s in refs(plan).items()}
     documented = {ref_of[s["id"]] for s in _slots(plan) if s["type"] == "documented"}
-    if causes is not None and set(causes) != documented:
-        raise ValueError("causes must be given for exactly the documented slots")
+    if (causes is None) != (roles is None):
+        raise ValueError("causes and document roles come together")
+    if causes is not None:
+        if set(causes) != documented:
+            raise ValueError("causes must be given for exactly the documented slots")
+        if {r["slot"] for r in roles if r["role"] == "evidence"} != documented:
+            raise ValueError("evidence documents must be those of exactly the documented slots")
     specs, truth, loc = [], [], 0
     for number, s in enumerate(_slots(plan), 1):
         row = {"class": CLASS_OF[s["type"]], "region": s["region"], "month": s["month"],
                "direction": s["direction"], "event_id": s["id"]}
-        if causes is not None and s["type"] == "documented":
-            row["cause"] = causes[ref_of[s["id"]]]
+        if causes is not None:
+            ref = ref_of[s["id"]]
+            if s["type"] == "documented":
+                row["cause"] = causes[ref]
+            row["evidence_docs"] = _documents(roles, ref, ("evidence",))
+            row["distractor_docs"] = _documents(roles, ref, DISTRACTOR_ROLES)
         asked = [_spec(f"dev-att-{number:04d}", "attribution", s, s["region"], s["month"], s["month"])]
         if s["scope"]:
             loc += 1
@@ -105,14 +128,17 @@ def build(plan: Mapping, causes: Mapping[str, str] | None = None) -> tuple[list[
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plan", required=True, type=Path)
-    ap.add_argument("--causes", type=Path)
+    ap.add_argument("--written", type=Path, help="the --out directory of check_corpus.py")
     ap.add_argument("--out", required=True, type=Path)
     args = ap.parse_args()
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     if plan["split"] != "dev":
         ap.error("development plans only")
-    causes = json.loads(args.causes.read_text(encoding="utf-8")) if args.causes else None
-    specs, truth = build(plan, causes)
+    causes = roles = None
+    if args.written:
+        causes = json.loads((args.written / "causes.json").read_text(encoding="utf-8"))
+        roles = [json.loads(x) for x in (args.written / "roles.jsonl").read_text(encoding="utf-8").splitlines()]
+    specs, truth = build(plan, causes, roles)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "question_specs.jsonl").write_text(
         "".join(s.model_dump_json() + "\n" for s in specs), encoding="utf-8")

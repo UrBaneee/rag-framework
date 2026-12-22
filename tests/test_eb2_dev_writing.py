@@ -36,12 +36,23 @@ def test_questions_and_truth(plan):
     specs, truth = dq.build(plan)
     assert [s.kind for s in specs].count("attribution") == 15
     assert [s.kind for s in specs].count("localization") == 3 and len(truth) == 18
-    assert all("cause" not in row for row in truth)
+    assert not any({"cause", "evidence_docs", "distractor_docs"} & set(row) for row in truth)
     assert {row["class"] for row in truth} == {"documented", "undocumented", "no_change"}
-    with_causes = dq.build(plan, _causes(plan))[1]
-    assert all(("cause" in row) == (row["class"] == "documented") for row in with_causes)
+    drafts = _drafts(dq.slot_data(plan))
+    roles = [{"doc_id": f"doc_{i:04d}", "role": d["role"], "slot": d["slot"]} for i, d in enumerate(drafts, 1)]
+    filled = dq.build(plan, _causes(plan), roles)[1]
+    for row in filled:
+        documented = row["class"] == "documented"
+        assert ("cause" in row) == documented and len(row["evidence_docs"]) == documented
+        assert len(row["distractor_docs"]) >= 3
+        for doc in row["evidence_docs"] + row["distractor_docs"]:
+            assert doc["source_file"] == doc["doc_id"] + ".txt"
     with pytest.raises(ValueError):
-        dq.build(plan, {"s01": "only one"})
+        dq.build(plan, {"s01": "only one"}, roles)
+    with pytest.raises(ValueError):
+        dq.build(plan, _causes(plan))
+    with pytest.raises(ValueError):
+        dq.build(plan, _causes(plan), [r for r in roles if r["role"] != "evidence"])
 
 
 def test_the_writer_gets_no_ids_magnitudes_or_scopes(plan):

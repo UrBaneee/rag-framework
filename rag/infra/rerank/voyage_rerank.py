@@ -58,6 +58,8 @@ class VoyageReranker(BaseReranker):
         # The SDK already makes a single attempt; a timeout is opt-in.
         extra = {} if timeout is None else {"timeout": timeout, "max_retries": 0}
         self._client = voyageai.Client(api_key=resolved_key, **extra)
+        #: Tokens the last ``rerank`` call reported, or None.
+        self.last_total_tokens: int | None = None
 
     def rerank(
         self,
@@ -87,6 +89,7 @@ class VoyageReranker(BaseReranker):
 
         effective_top_k = min(top_k, len(candidates))
         documents = [c.stable_text for c in candidates]
+        self.last_total_tokens = None
 
         try:
             response = self._client.rerank(
@@ -100,6 +103,7 @@ class VoyageReranker(BaseReranker):
             logger.error("Voyage rerank API call failed: %s", exc)
             raise
 
+        self.last_total_tokens = getattr(response, "total_tokens", None)
         result: list[Candidate] = []
         for item in response.results:
             orig = candidates[item.index]

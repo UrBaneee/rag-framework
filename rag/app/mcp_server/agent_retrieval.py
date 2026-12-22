@@ -1,12 +1,9 @@
-"""Core of the agent-facing retrieval tools (V2 R3). NOT REGISTERED as a tool.
+"""Core of the agent-facing retrieval tools ``search_documents`` and ``read_chunks``.
 
-``search_documents`` and ``read_chunks`` get their MCP input and output models
-once those fields are frozen. Everything here follows from what already is (V2
-handoff 2.7 #33, #38; appendix W.2): the filters, the error codes and their
-``retryable`` flag, the 12-second deadline, and reading a frozen stage index
-without writing to it.
-
-The two existing tools do not use this module.
+Frozen interface: V2 handoff 2.7 #47, appendix JJ.1, with the filters, error
+codes and ``retryable`` flag of 2.7 #38. The stage index is read without
+writing to it; the trace store is a separate database. The MCP models are in
+``schemas.py``; the two existing retrieval tools do not use this module.
 """
 
 from __future__ import annotations
@@ -15,6 +12,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -66,6 +64,7 @@ _SAFE_DETAIL = {
     "RETRIEVAL_INTERNAL_ERROR": "retrieval failed",
 }
 _RETRYABLE = {"RETRIEVAL_TIMEOUT", "RETRIEVAL_INTERNAL_ERROR"}
+_PUBLIC_ID = re.compile(r"(doc_[0-9]{4,6})#(0|[1-9][0-9]*)")
 
 
 def tool_error(cls: type[RagMCPError], detail: str = "") -> RagMCPError:
@@ -148,6 +147,16 @@ class StageIndex:
     def position(self, chunk_id: str) -> tuple[DocLabels, int]:
         doc_id = self.doc_of[chunk_id]
         return self.labels[doc_id], self.chunks_of[doc_id].index(chunk_id)
+
+    def public_id(self, chunk_id: str) -> str:
+        """``doc_0007#2``: opaque document id and 0-based position in it."""
+        label, ordinal = self.position(chunk_id)
+        return f"{label.doc_id}#{ordinal}"
+
+    def resolve(self, public_id: str) -> Optional[str]:
+        """The chunk a public id names, or None."""
+        match = _PUBLIC_ID.fullmatch(public_id)
+        return self.find(match[1], int(match[2])) if match else None
 
     def find(self, opaque_doc_id: str, ordinal: int) -> Optional[str]:
         """The chunk at a position of a labelled document, or None."""
@@ -232,7 +241,7 @@ class SearchRequest:
     attempt: int
     region: Optional[str] = None
     time_window: Optional[Mapping[str, Any]] = None
-    exclude_chunk_ids: frozenset[str] = frozenset()
+    exclude_chunk_ids: tuple[str, ...] = ()  # public ids
     embedding_provider: Optional[str] = "server_default"
     embedding_model: str = "text-embedding-3-small"
     vector_dimension: int = 1536
@@ -245,6 +254,7 @@ class Hit:
     candidate: Candidate  # bm25_score always set; vector_score set whenever vector search ran
     label: DocLabels
     ordinal: int  # position of the chunk within its document
+    chunk_id: str  # public id
     retrieval_source: str  # which candidate list(s) brought it in
 
 
@@ -257,8 +267,10 @@ class SearchOutcome:
     embedding_model: Optional[str]
     reranker_provider: Optional[str]
     degraded_reason: Optional[str]
-    embed_tokens: int = 0
+    embed_tokens: Optional[int] = 0  # None: the provider reported no usage
     rerank_calls: int = 0
+    rerank_tokens: Optional[int] = 0  # 0 for a local reranker
+    unknown_exclude_ids: tuple[str, ...] = ()
 
 
 class _Attempt:
@@ -312,7 +324,7 @@ class _Embedder:
 
     def __init__(self, provider, attempt: _Attempt) -> None:
         self._provider, self._attempt = provider, attempt
-        self.tokens = 0
+        self.tokens: Optional[int] = 0
         self.error: Optional[BaseException] = None
 
     def embed(self, texts):
@@ -321,8 +333,12 @@ class _Embedder:
         try:
             if hasattr(self._provider, "embed_with_usage"):
                 result = self._provider.embed_with_usage(texts)
-                self.tokens += result.prompt_tokens
+                if getattr(self._provider, "usage_missing", False) or self.tokens is None:
+                    self.tokens = None
+                else:
+                    self.tokens += result.prompt_tokens
                 return result.vectors
+            self.tokens = None
             return self._provider.embed(texts)
         except Exception as exc:
             self.error = exc
@@ -333,6 +349,7 @@ class _Reranker:
     def __init__(self, reranker, attempt: _Attempt) -> None:
         self._reranker, self._attempt = reranker, attempt
         self.calls = 0
+        self.tokens: Optional[int] = None
         self.error: Optional[BaseException] = None
 
     def rerank(self, query, candidates, top_k):
@@ -340,7 +357,9 @@ class _Reranker:
         self._attempt.remaining()  # do not start a billed call for an abandoned attempt
         self.calls += 1
         try:
-            return self._reranker.rerank(query, candidates, top_k=top_k)
+            result = self._reranker.rerank(query, candidates, top_k=top_k)
+            self.tokens = getattr(self._reranker, "last_total_tokens", None)
+            return result
         except Exception as exc:
             self.error = exc
             raise
@@ -368,7 +387,9 @@ def _search(request: SearchRequest, attempt: _Attempt) -> SearchOutcome:
     embedder = reranker = None
     if validation.use_vector_search:
         embedder = _Embedder(
-            build_embedding_provider(resolved_embed, timeout=attempt.remaining(), max_retries=0),
+            build_embedding_provider(
+                resolved_embed, timeout=attempt.remaining(), max_retries=0, usage_optional=True
+            ),
             attempt,
         )
     if resolved_rerank.provider is not None:
@@ -378,7 +399,9 @@ def _search(request: SearchRequest, attempt: _Attempt) -> SearchOutcome:
     if embedder is not None:
         mode = "hybrid_rerank" if reranker is not None else "hybrid"
     in_scope = index.in_scope(filters)
-    allowed = in_scope - request.exclude_chunk_ids
+    resolved_ids = {x: index.resolve(x) for x in request.exclude_chunk_ids}
+    excluded = {chunk_id for chunk_id in resolved_ids.values() if chunk_id is not None}
+    allowed = in_scope - excluded
     outcome = SearchOutcome(
         hits=[],
         candidates_in_scope=len(in_scope),
@@ -387,6 +410,7 @@ def _search(request: SearchRequest, attempt: _Attempt) -> SearchOutcome:
         embedding_model=resolved_embed.model if embedder else None,
         reranker_provider=resolved_rerank.provider,
         degraded_reason=validation.degraded_reason,
+        unknown_exclude_ids=tuple(x for x, found in resolved_ids.items() if found is None),
     )
 
     trace = SQLiteTraceStore(trace_path)
@@ -428,9 +452,12 @@ def _search(request: SearchRequest, attempt: _Attempt) -> SearchOutcome:
                 scores["vector_score"] = vector.scores[candidate.chunk_id]
             label, ordinal = index.position(candidate.chunk_id)
             source = candidate.source_label  # before the missing score is filled in
-            outcome.hits.append(Hit(candidate.model_copy(update=scores), label, ordinal, source))
+            outcome.hits.append(Hit(candidate.model_copy(update=scores), label, ordinal,
+                                    index.public_id(candidate.chunk_id), source))
         outcome.embed_tokens = embedder.tokens if embedder else 0
         outcome.rerank_calls = reranker.calls if reranker else 0
+        if outcome.rerank_calls and resolved_rerank.provider == "voyage":
+            outcome.rerank_tokens = reranker.tokens
 
     trace.save_run(
         run_type="agent_search_complete",
@@ -439,11 +466,33 @@ def _search(request: SearchRequest, attempt: _Attempt) -> SearchOutcome:
             "chunk_ids": [h.candidate.chunk_id for h in outcome.hits],
             "embed_tokens": outcome.embed_tokens,
             "rerank_calls": outcome.rerank_calls,
+            "rerank_tokens": outcome.rerank_tokens,
             # True when the caller had already been told this attempt timed out.
             "abandoned": attempt.abandoned.is_set() or time.monotonic() > attempt.end,
         },
     )
     return outcome
+
+
+def _guarded(call):
+    """Run ``call``; a tool error leaves with the frozen text and no detail.
+
+    Timeouts pass through for the caller to name; other exceptions become
+    ``RETRIEVAL_INTERNAL_ERROR``.
+    """
+    try:
+        return call()
+    except RagMCPError as exc:
+        if exc.detail.startswith("retryable="):
+            raise
+        # Raised by a shared helper: its detail is not safe to pass on.
+        logger.error("agent retrieval failed: %s", exc)
+        raise tool_error(type(exc)) from exc
+    except Exception as exc:
+        logger.exception("agent retrieval failed")
+        if _is_timeout(exc):
+            raise
+        raise tool_error(RetrievalInternalError) from exc
 
 
 async def search(request: SearchRequest, *, deadline_s: float = DEADLINE_S) -> SearchOutcome:
@@ -458,15 +507,10 @@ async def search(request: SearchRequest, *, deadline_s: float = DEADLINE_S) -> S
 
     def run() -> SearchOutcome:
         try:
-            return _search(request, attempt)
-        except RagMCPError as exc:
-            if exc.detail.startswith("retryable="):
-                raise
-            # Raised by a shared helper: its detail is not safe to pass on.
-            logger.error("agent search failed: %s", exc)
-            raise tool_error(type(exc)) from exc
+            return _guarded(lambda: _search(request, attempt))
+        except RagMCPError:
+            raise
         except Exception as exc:
-            logger.exception("agent search failed")
             if _is_timeout(exc):
                 raise attempt.timeout() from None
             raise tool_error(RetrievalInternalError) from exc
@@ -479,3 +523,70 @@ async def search(request: SearchRequest, *, deadline_s: float = DEADLINE_S) -> S
     if time.monotonic() > attempt.end:
         raise attempt.timeout()
     return outcome
+
+
+# ── Read ─────────────────────────────────────────────────────────────────────
+
+
+@dataclass(frozen=True)
+class ReadRequest:
+    chunk_ids: tuple[str, ...]  # public ids
+    db_path: str
+    index_dir: str
+    trace_db_path: str
+    client_call_id: str
+
+
+@dataclass
+class Passage:
+    chunk_id: str
+    label: DocLabels
+    prev_chunk_id: Optional[str]
+    next_chunk_id: Optional[str]
+    text: str
+
+
+@dataclass
+class ReadOutcome:
+    missing_chunk_ids: list[str]
+    passages: list[Passage]  # in request order
+
+
+def _read(request: ReadRequest) -> ReadOutcome:
+    trace_path = _trace_path(request)
+    index = open_stage_index(request.db_path, request.index_dir)
+    outcome = ReadOutcome([], [])
+    for public_id in dict.fromkeys(request.chunk_ids):
+        chunk_id = index.resolve(public_id)
+        if chunk_id is None:
+            outcome.missing_chunk_ids.append(public_id)
+            continue
+        label, ordinal = index.position(chunk_id)
+        siblings = index.chunks_of[index.doc_of[chunk_id]]
+        outcome.passages.append(Passage(
+            chunk_id=public_id,
+            label=label,
+            prev_chunk_id=f"{label.doc_id}#{ordinal - 1}" if ordinal > 0 else None,
+            next_chunk_id=f"{label.doc_id}#{ordinal + 1}" if ordinal + 1 < len(siblings) else None,
+            text=index.texts[chunk_id],
+        ))
+    SQLiteTraceStore(trace_path).save_run(run_type="agent_read", metadata={
+        "client_call_id": request.client_call_id,
+        "chunk_ids": [p.chunk_id for p in outcome.passages],
+        "missing_chunk_ids": outcome.missing_chunk_ids,
+    })
+    return outcome
+
+
+async def read(request: ReadRequest) -> ReadOutcome:
+    """Read passages by public id. No external call and no deadline."""
+
+    def run() -> ReadOutcome:
+        try:
+            return _guarded(lambda: _read(request))
+        except RagMCPError:
+            raise
+        except Exception as exc:  # a timeout from the filesystem
+            raise tool_error(RetrievalInternalError) from exc
+
+    return await asyncio.to_thread(run)

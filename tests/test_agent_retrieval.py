@@ -108,11 +108,6 @@ def _message(excinfo) -> str:
     return str(excinfo.value)
 
 
-def test_nothing_is_registered_as_a_tool():
-    names = {t.name for t in asyncio.run(mcp.list_tools())}
-    assert not names & {"search_documents", "read_chunks"}
-
-
 class TestFilters:
     @pytest.mark.parametrize(
         "filters,expected",
@@ -150,9 +145,12 @@ class TestFilters:
 
     def test_exclusions_keep_the_scope_count(self, stage):
         first = _search(stage, region="South", time_window=_MARCH)
+        ids = tuple(h.chunk_id for h in first.hits)
+        strangers = ("doc_0002#7", "doc_9999#0", "doc_0002#00", first.hits[0].candidate.chunk_id)
         again = _search(stage, region="South", time_window=_MARCH,
-                        exclude_chunk_ids=frozenset(h.candidate.chunk_id for h in first.hits))
+                        exclude_chunk_ids=ids + strangers)
         assert (again.hits, again.candidates_in_scope) == ([], 1)
+        assert ids == ("doc_0002#0",) and again.unknown_exclude_ids == strangers
 
     @pytest.mark.parametrize(
         "filters,field",

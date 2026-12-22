@@ -57,6 +57,7 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
         max_workers: int = _DEFAULT_MAX_WORKERS,
         timeout: float | None = None,
         max_retries: int | None = None,
+        usage_optional: bool = False,
         **kwargs,
     ) -> None:
         if OpenAI is None:
@@ -76,6 +77,10 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
             if v is not None
         }
         self._client = OpenAI(**client_args)
+        #: With ``usage_optional``, a response without usage is accepted and
+        #: noted here instead of failing the call.
+        self.usage_optional = usage_optional
+        self.usage_missing = False
 
     @property
     def dim(self) -> int:
@@ -124,6 +129,9 @@ class OpenAIEmbeddingProvider(BaseEmbeddingProvider):
         sorted_data = sorted(response.data, key=lambda item: item.index)
         batch_vectors = [item.embedding for item in sorted_data]
 
+        if response.usage is None and self.usage_optional:
+            self.usage_missing = True
+            return batch_vectors, 0
         logger.debug(
             "Embedded %d text(s), tokens used: %d",
             len(batch),

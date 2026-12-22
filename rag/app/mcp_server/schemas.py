@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from rag.core.contracts.candidate import Candidate
 
@@ -584,3 +584,110 @@ class ListCollectionsOutput(BaseModel):
 
     collections: list[CollectionInfo] = Field(default_factory=list)
     error: Optional[str] = None
+
+
+# ---------------------------------------------------------------------------
+# search_documents / read_chunks (V2 handoff 2.7 #47, appendix JJ.1; frozen)
+#
+# Field order in the output models is part of the interface. ``region`` and
+# ``time_window`` are loosely typed on purpose: a bad value has to come back as
+# ``INVALID_FILTER``, not as an argument validation error.
+# ---------------------------------------------------------------------------
+
+_CALL_ID_PATTERN = r"^[A-Za-z0-9_-]{1,128}$"
+
+
+class SearchDocumentsInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(..., min_length=1, max_length=1000, description="What to search for")
+    top_k: int = Field(default=5, ge=1, le=8, description="Number of passages to return")
+    region: Optional[str] = Field(
+        default=None, description="Central, East, North, South or West",
+    )
+    time_window: Optional[dict[str, Any]] = Field(
+        default=None, description='{"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}, both ends included',
+    )
+    exclude_chunk_ids: list[str] = Field(
+        default_factory=list, max_length=100, description="chunk_ids to leave out",
+    )
+    max_chars: int = Field(default=1200, ge=200, le=2000)
+    client_call_id: str = Field(..., pattern=_CALL_ID_PATTERN)
+    attempt: Literal[1, 2]
+    db_path: str = Field(..., min_length=1)
+    index_dir: str = Field(..., min_length=1)
+    trace_db_path: str = Field(..., min_length=1)
+    embedding_provider: EmbeddingProviderEnum = Field(default="server_default")
+    embedding_model: str = Field(default="text-embedding-3-small")
+    vector_dimension: int = Field(default=1536, ge=1, le=8192)
+    reranker_provider: RerankerProviderEnum = Field(default="server_default")
+    reranker_model: str = Field(default="")
+
+    _normalize_embedding_provider = field_validator("embedding_provider", mode="before")(
+        _server_default_if_none
+    )
+    _normalize_reranker_provider = field_validator("reranker_provider", mode="before")(
+        _server_default_if_none
+    )
+
+    @field_validator("query")
+    @classmethod
+    def query_not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("query must not be blank")
+        return v
+
+
+class SearchHit(BaseModel):
+    chunk_id: str
+    doc_id: str
+    regions: Optional[list[str]]
+    time_window: Optional[dict[str, str]]
+    retrieval_source: Literal["bm25_only", "vector_only", "both"]
+    rrf_score: float
+    bm25_score: float
+    vector_score: Optional[float]
+    rerank_score: Optional[float]
+    truncated: bool
+    content: str
+
+
+class SearchDocumentsOutput(BaseModel):
+    candidates_in_scope: int
+    retrieval_mode: Literal["bm25_only", "hybrid", "hybrid_rerank"]
+    embedding_provider: Optional[str]
+    embedding_model: Optional[str]
+    reranker_provider: Optional[str]
+    degraded_reason: Optional[str]
+    embed_tokens: Optional[int]
+    rerank_calls: int
+    rerank_tokens: Optional[int]
+    unknown_exclude_ids: list[str]
+    chunks: list[SearchHit]
+
+
+class ReadChunksInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    chunk_ids: list[str] = Field(..., min_length=1, max_length=5, description="chunk_ids to read")
+    max_chars: int = Field(default=2000, ge=200, le=4000)
+    client_call_id: str = Field(..., pattern=_CALL_ID_PATTERN)
+    db_path: str = Field(..., min_length=1)
+    index_dir: str = Field(..., min_length=1)
+    trace_db_path: str = Field(..., min_length=1)
+
+
+class ReadPassage(BaseModel):
+    chunk_id: str
+    doc_id: str
+    regions: Optional[list[str]]
+    time_window: Optional[dict[str, str]]
+    prev_chunk_id: Optional[str]
+    next_chunk_id: Optional[str]
+    truncated: bool
+    content: str
+
+
+class ReadChunksOutput(BaseModel):
+    missing_chunk_ids: list[str]
+    chunks: list[ReadPassage]

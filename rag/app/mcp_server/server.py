@@ -31,9 +31,15 @@ from rag.app.mcp_server.schemas import (
     MetricResult,
     QueryToolInput,
     QueryToolOutput,
+    ReadChunksInput,
+    ReadChunksOutput,
+    ReadPassage,
     RetrieveInput,
     RetrieveOutput,
     RetrieveWithMetadataOutput,
+    SearchDocumentsInput,
+    SearchDocumentsOutput,
+    SearchHit,
     SyncSourceToolInput,
     SyncSourceToolOutput,
 )
@@ -673,6 +679,94 @@ def retrieve_with_metadata(input: RetrieveInput) -> RetrieveWithMetadataOutput:
         embedding_model=resolution.embedding_model,
         reranker_provider=resolution.reranker_provider,
         degraded_reason=resolution.degraded_reason,
+    )
+
+
+# ---------------------------------------------------------------------------
+# search_documents / read_chunks (V2 handoff 2.7 #47, appendix JJ.1)
+# ---------------------------------------------------------------------------
+
+
+def _label_fields(label) -> dict:
+    window = label.time_window
+    return {
+        "doc_id": label.doc_id,
+        "regions": label.regions,
+        "time_window": window.model_dump(mode="json") if window else None,
+    }
+
+
+@mcp.tool(
+    name="search_documents",
+    description=(
+        "Search the document corpus. Returns the best-matching passages with their "
+        "document labels. region and time_window restrict the search to documents "
+        "whose labels match."
+    ),
+)
+async def search_documents(input: SearchDocumentsInput) -> SearchDocumentsOutput:
+    """One search attempt; see ``agent_retrieval.search``."""
+    from rag.app.mcp_server import agent_retrieval as agent
+
+    fields = input.model_dump(exclude={"max_chars", "exclude_chunk_ids"})
+    outcome = await agent.search(agent.SearchRequest(
+        **fields, exclude_chunk_ids=tuple(input.exclude_chunk_ids)))
+    return SearchDocumentsOutput(
+        candidates_in_scope=outcome.candidates_in_scope,
+        retrieval_mode=outcome.retrieval_mode,
+        embedding_provider=outcome.embedding_provider,
+        embedding_model=outcome.embedding_model,
+        reranker_provider=outcome.reranker_provider,
+        degraded_reason=outcome.degraded_reason,
+        embed_tokens=outcome.embed_tokens,
+        rerank_calls=outcome.rerank_calls,
+        rerank_tokens=outcome.rerank_tokens,
+        unknown_exclude_ids=list(outcome.unknown_exclude_ids),
+        chunks=[
+            SearchHit(
+                chunk_id=hit.chunk_id,
+                **_label_fields(hit.label),
+                retrieval_source=hit.retrieval_source,
+                rrf_score=hit.candidate.rrf_score,
+                bm25_score=hit.candidate.bm25_score,
+                vector_score=hit.candidate.vector_score,
+                rerank_score=hit.candidate.rerank_score,
+                truncated=len(hit.candidate.display_text) > input.max_chars,
+                content=hit.candidate.display_text[: input.max_chars],
+            )
+            for hit in outcome.hits
+        ],
+    )
+
+
+@mcp.tool(
+    name="read_chunks",
+    description=(
+        "Read passages by chunk_id, with their document labels and the ids of the "
+        "neighbouring passages."
+    ),
+)
+async def read_chunks(input: ReadChunksInput) -> ReadChunksOutput:
+    """Passages by public id; see ``agent_retrieval.read``."""
+    from rag.app.mcp_server import agent_retrieval as agent
+
+    outcome = await agent.read(agent.ReadRequest(
+        chunk_ids=tuple(input.chunk_ids),
+        **input.model_dump(exclude={"chunk_ids", "max_chars"}),
+    ))
+    return ReadChunksOutput(
+        missing_chunk_ids=outcome.missing_chunk_ids,
+        chunks=[
+            ReadPassage(
+                chunk_id=p.chunk_id,
+                **_label_fields(p.label),
+                prev_chunk_id=p.prev_chunk_id,
+                next_chunk_id=p.next_chunk_id,
+                truncated=len(p.text) > input.max_chars,
+                content=p.text[: input.max_chars],
+            )
+            for p in outcome.passages
+        ],
     )
 
 

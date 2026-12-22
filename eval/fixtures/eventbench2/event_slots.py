@@ -1,26 +1,27 @@
 #!/usr/bin/env python3
-"""Event slots of the event benchmark: plan, render, check (V2 handoff 2.7 #46, #48).
+"""Event slots of the event benchmark: plan, render, check.
 
-Ruled, and fixed here: every event is one whole month, step shape, one region;
-revenue events move by 0.10-0.15 and units events by 0.20-0.30; about one event
-in four is a units event; two events of a region have at least one empty month
-between them; ids carry no region or date; a "no change" slot passes the six
-window readings at theta = 3% on the table as finally rendered.
+V2 handoff 2.7 #46, #48 and #59-#61. Every event is one whole month, step shape,
+one region; revenue events move by 0.10-0.15 and units events by 0.20-0.30;
+about one event in four is a units event; two events of a region have at least
+one empty month between them; ids carry no region or date; a "no change" slot
+passes the six window readings at theta = 3% on the table as finally rendered.
+Directions are split evenly, regions used evenly, "no change" slots are one
+month and about one in four on units, the two localization scopes are used
+evenly, and upward revenue events keep the fourth-quarter caps.
 
-Not ruled; chosen here and listed in every plan under ``unruled_choices``:
-directions split evenly, regions used evenly, the metric mix of the no-change
-slots, no-change windows of one month, and the two localization scopes used
-evenly. The number of localization events has no default.
+Development and test events have **separate tables** (#59): the development
+table is base seed 42, the test table another base seed. A test plan in which
+any event fails a check, or whose "no change" slots do not fit, is drawn again as
+a whole, at most ten times (#60). The development plan is drawn once.
 
-Public code, development seeds only: the sealed seed and plan belong to the
+Public code, development seeds only: the sealed seeds and plan belong to the
 isolated session.
 
 Usage::
 
-    python event_slots.py --split dev --seed 1 --documented 8 --unrecorded 2 \\
-        --no-change 5 --localization 3 --out data/eventbench2/dev_seed1
-    python event_slots.py --split test --seed 1 --documented 41 --unrecorded 12 \\
-        --no-change 27 --localization 20 --prior data/eventbench2/dev_seed1/plan.json --out <dir>
+    python event_slots.py --split dev --seed 1 --out data/eventbench2/dev_seed1
+    python event_slots.py --split test --seed <plan seed> --table-seed <base seed> --out <dir>
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ import calendar
 import json
 import random
 import sys
+import tempfile
 from pathlib import Path
 from typing import Mapping, Sequence
 
@@ -54,6 +56,10 @@ SCOPES = ("quarter_all_regions", "region_half_year")
 Q4_UP_CAP = {"North": 0.04, "West": 0.13}
 #: 2.7 #2: statistics whose position and direction must agree, per table.
 AGREEMENT = {"clean": ("mean", "trimmed_mean", "median"), "dirty": ("trimmed_mean", "median")}
+COUNTS = {"dev": {"documented": 8, "unrecorded": 2, "no_change": 5, "localization": 3},
+          "test": {"documented": 41, "unrecorded": 12, "no_change": 27, "localization": 20}}
+DEV_TABLE_SEED = 42
+MAX_ATTEMPTS = 10
 
 Cell = tuple[str, str]
 
@@ -128,23 +134,13 @@ def _place(rng: random.Random, specs: list[dict], occupied: list[Cell], reserved
 
 def plan_events(
     *, split: str, seed: int, documented: int, unrecorded: int, no_change: int, localization: int,
-    prior: Mapping | None = None, scopes: Sequence[str] = SCOPES,
+    attempt: int = 1,
 ) -> dict:
-    """Event slots and reserved ids; no-change slots come after the render.
-
-    ``prior`` is a plan already in the same table (dev under test): its events
-    keep their distance and its localization scopes stay free of new events.
-    """
+    """Event slots and reserved ids; no-change slots come after the render."""
     n = documented + unrecorded
     if split not in ("dev", "test") or min(documented, unrecorded, no_change) < 0 or not 0 <= localization <= n:
         raise ValueError("split is dev or test; counts are non-negative and localization is among the events")
-    rng = random.Random(f"{split}:{seed}")
-    occupied: list[Cell] = []
-    reserved: set[Cell] = set()
-    for e in (prior or {}).get("events", []):
-        occupied.append((e["region"], e["month"]))
-        if e["scope"]:
-            reserved |= {tuple(c) for c in scope_cells(e["scope"], e["region"], *map(int, e["month"].split("-")))}
+    rng = random.Random(f"{split}:{seed}" if attempt == 1 else f"{split}:{seed}:{attempt}")
 
     numbers = list(range(1, n + no_change + 1))
     rng.shuffle(numbers)
@@ -152,7 +148,7 @@ def plan_events(
     types = ["documented"] * documented + ["unrecorded"] * unrecorded
     rng.shuffle(types)
     specs = []
-    scope_list = _shuffled_split(rng, localization, scopes) + [None] * (n - localization)
+    scope_list = _shuffled_split(rng, localization, SCOPES) + [None] * (n - localization)
     rng.shuffle(scope_list)
     for i, (kind, metric, direction, region) in enumerate(zip(
             types, _metrics(rng, n), _shuffled_split(rng, n, ("up", "down")), _shuffled_split(rng, n, REGIONS))):
@@ -162,17 +158,15 @@ def plan_events(
     # Localization first: an empty scope is the hardest thing to find.
     specs.sort(key=lambda s: (s["scope"] is None, s["scope"] != "quarter_all_regions", s["id"]))
     for _ in range(200):
-        events = _place(rng, specs, occupied, reserved)
+        events = _place(rng, specs, [], set())
         if events is not None:
             break
     else:
         raise ValueError("the events do not fit")
     return {
-        "split": split, "seed": seed,
+        "split": split, "seed": seed, "attempt": attempt,
         "counts": {"documented": documented, "unrecorded": unrecorded, "no_change": no_change,
                    "localization": localization},
-        "unruled_choices": {"directions": "even", "regions": "even", "no_change_metric_units_share": UNITS_SHARE,
-                            "no_change_months": 1, "localization_scopes": list(scopes)},
         "events": sorted(events, key=lambda e: e["id"]),
         "no_change_ids": sorted(ids[n:]),
     }
@@ -270,47 +264,93 @@ def failures(checks: Mapping) -> dict:
     }
 
 
-def main() -> int:
-    import counterfactual
+class PlanFailed(Exception):
+    """No attempt passed. Carries failure counts only, never slots."""
+
+    def __init__(self, history: list[dict]):
+        super().__init__(f"no plan passed in {len(history)} attempts")
+        self.history = history
+
+
+def render_tables(events: Sequence[Mapping], table_seed: int) -> dict:
+    """The clean and dirty tables with these events, rendered in a temporary directory."""
     import measure_thresholds
+    import render_base
+
+    with tempfile.TemporaryDirectory(prefix="eb2_slots_") as tmp:
+        render_base.render_base(Path(tmp), seed=table_seed, synthetic_events=renderer_events(events))
+        return {"clean": measure_thresholds.load(Path(tmp) / "sales_data_clean.csv"),
+                "dirty": measure_thresholds.load(Path(tmp) / "sales_data.csv")}
+
+
+def draw_plan(*, split: str, seed: int, table_seed: int, render=render_tables, check=check_events,
+              candidates=no_change_candidates) -> tuple[dict, dict, dict]:
+    """``(plan, event checks, candidate counts)`` for the ruled counts.
+
+    The test plan is redrawn as a whole until every event passes the six
+    readings (and the localization events their two checks) and the no-change
+    slots fit; ``PlanFailed`` after ``MAX_ATTEMPTS``. The development plan is
+    drawn once and returned with whatever fails.
+    """
+    if (table_seed == DEV_TABLE_SEED) != (split == "dev"):
+        raise ValueError(f"the development table is base seed {DEV_TABLE_SEED}; the test table is another")
+    history = []
+    for attempt in range(1, (MAX_ATTEMPTS if split == "test" else 1) + 1):
+        plan = plan_events(split=split, seed=seed, attempt=attempt, **COUNTS[split])
+        tables = render(plan["events"], table_seed)
+        checks = check(tables, plan["events"])
+        found = candidates(tables, plan["events"])
+        failed = failures(checks)
+        short = False
+        try:
+            plan["no_change"] = pick_no_change(found, plan["no_change_ids"], seed=seed)
+        except ValueError:
+            short, plan["no_change"] = True, []
+        history.append({"change": len(failed["change"]), "localization": len(failed["localization"]),
+                        "no_change_short": short})
+        if split == "dev" or not (failed["change"] or failed["localization"] or short):
+            plan["table_seed"] = table_seed
+            return plan, checks, {metric: len(windows) for metric, windows in found.items()}
+    raise PlanFailed(history)
+
+
+def _write(path: Path, value) -> None:
+    path.write_text(json.dumps(value, indent=1) + "\n", encoding="utf-8")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    import counterfactual
     import render_base
 
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--split", required=True, choices=["dev", "test"])
-    for name in ("seed", "documented", "unrecorded", "no-change", "localization"):
-        ap.add_argument(f"--{name}", required=True, type=int)
-    ap.add_argument("--prior", type=Path, help="plan.json of the events already in this table")
+    ap.add_argument("--seed", required=True, type=int, help="plan seed")
+    ap.add_argument("--table-seed", type=int, help="base table seed: test only, not 42")
     ap.add_argument("--out", required=True, type=Path)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
+    if (args.split == "test") == (args.table_seed is None):
+        ap.error("--table-seed is for the test split, which needs it")
     render_base.refuse_sealed_path(args.out, label="--out")
-    if args.prior:
-        render_base.refuse_sealed_path(args.prior, label="--prior")
-    prior = json.loads(args.prior.read_text(encoding="utf-8")) if args.prior else None
-    plan = plan_events(split=args.split, seed=args.seed, documented=args.documented, unrecorded=args.unrecorded,
-                       no_change=args.no_change, localization=args.localization, prior=prior)
-    earlier = prior["events"] if prior else []
-    events = earlier + plan["events"]
-    report = counterfactual.render_counterfactuals(args.out, renderer_events(events))
-    tables = {"clean": measure_thresholds.load(args.out / "sales_data_clean.csv"),
-              "dirty": measure_thresholds.load(args.out / "sales_data.csv")}
-    checks = check_events(tables, events)
-    candidates = no_change_candidates(tables, events)
-    prior_slots = prior.get("no_change", []) if prior else []
-    plan["no_change"] = pick_no_change(candidates, plan["no_change_ids"], seed=args.seed,
-                                       taken={(s["region"], s["month"]) for s in prior_slots})
-    # Slots planned before the table grew are checked again on this table.
-    ok = {metric: {(w.region, w.months[0]) for w in found} for metric, found in candidates.items()}
-    summary = {
-        **failures(checks),
-        "prior_no_change_now_failing": sorted(
-            s["id"] for s in prior_slots if (s["region"], s["month"]) not in ok[s["metric"]]),
-        "no_change_candidates": {metric: len(found) for metric, found in candidates.items()},
-        "additivity_residual": report["additivity_residual"],
-    }
-    for name, value in (("plan.json", plan), ("checks.json", {"summary": summary, "events": checks})):
-        (args.out / name).write_text(json.dumps(value, indent=1) + "\n", encoding="utf-8")
-    print(json.dumps(summary))
-    return 0
+    args.out.mkdir(parents=True, exist_ok=True)
+    table_seed = DEV_TABLE_SEED if args.split == "dev" else args.table_seed
+    try:
+        plan, checks, found = draw_plan(split=args.split, seed=args.seed, table_seed=table_seed)
+    except PlanFailed as exc:
+        receipt = {"split": args.split, "passed": False, "attempts": len(exc.history), "failures": exc.history}
+        _write(args.out / "receipt.json", receipt)
+        print(json.dumps(receipt))
+        return 1
+    report = counterfactual.render_counterfactuals(args.out, renderer_events(plan["events"]), seed=table_seed)
+    summary = {**failures(checks), "no_change_candidates": found,
+               "additivity_residual": report["additivity_residual"]}
+    passed = not (summary["change"] or summary["localization"] or len(plan["no_change"]) < len(plan["no_change_ids"]))
+    receipt = {"split": args.split, "passed": passed, "attempts": plan["attempt"]}
+    _write(args.out / "plan.json", plan)
+    _write(args.out / "checks.json", {"summary": summary, "events": checks})
+    _write(args.out / "receipt.json", receipt)
+    # A test run says nothing about its slots outside its own directory.
+    print(json.dumps({**receipt, **summary} if args.split == "dev" else receipt))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

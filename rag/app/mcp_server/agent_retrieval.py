@@ -1,7 +1,9 @@
 """Core of the agent-facing retrieval tools ``search_documents`` and ``read_chunks``.
 
-Frozen interface: V2 handoff 2.7 #47, appendix JJ.1, with the filters, error
-codes and ``retryable`` flag of 2.7 #38. The stage index is read without
+Frozen interface: V2 handoff 2.7 #47 and #62, appendix JJ.1 with line 11 from
+appendix MM; the 12 lines have SHA-256
+b7c41888e80781bb8bdfc8a70880a5d61d72c21a46324277991f41c10d35ce9f.
+Filters, error codes and ``retryable`` flag are those of 2.7 #38. The stage index is read without
 writing to it; the trace store is a separate database. The MCP models are in
 ``schemas.py``; the two existing retrieval tools do not use this module.
 """

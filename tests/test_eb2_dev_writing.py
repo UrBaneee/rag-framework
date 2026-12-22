@@ -160,3 +160,36 @@ def test_violations_are_reported(corpus, damage, expected):
     else:
         causes.popitem()
     assert any(expected in p for p in cc.check(docs, causes, slots))
+
+
+def test_truth_is_filled_from_a_finished_corpus_only_if_it_still_passes(plan, corpus, tmp_path):
+    docs, causes, slots = corpus
+    written = tmp_path / "written"
+    cc.build(docs, written, seed=2)
+    (written / "causes.json").write_text(json.dumps(causes))
+    (tmp_path / "plan.json").write_text(json.dumps({**plan, "split": "dev"}))
+    args = ["--plan", str(tmp_path / "plan.json"), "--written", str(written), "--out", str(tmp_path / "out")]
+    assert dq.main(args) == 0
+    truth = [json.loads(x) for x in (tmp_path / "out" / "truth.jsonl").read_text().splitlines()]
+    roles = {r["doc_id"]: r for r in map(json.loads, (written / "roles.jsonl").read_text().splitlines())}
+    for row in truth:
+        slot = next(ref for ref, s in dq.refs(plan).items() if s["id"] == row["event_id"])
+        assert all(roles[d["doc_id"]] == {"doc_id": d["doc_id"], "role": "evidence", "slot": slot}
+                   for d in row["evidence_docs"])
+        assert {roles[d["doc_id"]]["slot"] for d in row["distractor_docs"]} == {slot}
+        assert {roles[d["doc_id"]]["role"] for d in row["distractor_docs"]} == set(dq.DISTRACTOR_ROLES)
+        assert all((written / "corpus" / d["source_file"]).is_file() for d in row["distractor_docs"])
+
+    edited = written / "corpus" / f"{next(iter(roles))}.txt"
+    edited.write_text(edited.read_text() + "More text.\n")
+    with pytest.raises(ValueError, match="listed hash"):
+        dq.main(args)
+
+
+def test_a_finished_corpus_that_breaks_a_rule_is_refused(plan, corpus, tmp_path):
+    docs, causes, _ = corpus
+    written = tmp_path / "written"
+    cc.build([d for d in docs if d["role"] != "other_region"], written, seed=2)
+    (written / "causes.json").write_text(json.dumps(causes))
+    with pytest.raises(ValueError, match="problems"):
+        dq.read_written(written, plan)

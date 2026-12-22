@@ -10,8 +10,15 @@ Built from a development plan (``event_slots.py --split dev``):
   ``--written`` supplies them, it has no ``cause``, ``evidence_docs`` or
   ``distractor_docs`` keys, so that a judging run without causes is refused.
   Documents are named twice, ``doc_id`` for the second version and
-  ``source_file`` for the first. The distractors of a question are the three
-  distractor roles written for its own slot.
+  ``source_file`` for the first. Evidence is the slot's own ``evidence``
+  documents; distractors are the documents written for the same slot in the
+  roles ``other_matter``, ``other_time`` and ``other_region``. Documents of
+  other slots and background documents are neither.
+
+``--written`` is checked first: ``corpus/`` is exactly the list in
+``labels.jsonl``, ``roles.jsonl`` names the same documents, every rule of
+``writing/check_corpus.py`` holds on the finished files, and the slot data in
+``--out`` is the one this plan gives (the one the writer had).
 * ``slot_data.json``: the only slot information the document writer gets. It
   has no ids, magnitudes or localization membership, and does not tell an
   unrecorded event from a "no change" slot.
@@ -33,8 +40,11 @@ from pathlib import Path
 from typing import Mapping
 
 _HERE = Path(__file__).resolve().parent
-if str(_HERE) not in sys.path:
-    sys.path.insert(0, str(_HERE))
+for _p in (str(_HERE), str(_HERE / "writing"), str(_HERE.parents[2] / "scripts")):
+    if _p not in sys.path:
+        sys.path.insert(0, _p)
+import check_corpus  # noqa: E402
+import eb2_corpus_hash  # noqa: E402
 import event_slots  # noqa: E402
 import slot_plan  # noqa: E402
 from question_spec import QuestionSpec  # noqa: E402
@@ -125,19 +135,42 @@ def build(
     return specs, truth
 
 
-def main() -> int:
+def read_written(folder: Path, plan: Mapping) -> tuple[dict, list[dict]]:
+    """``(causes, roles)`` of a finished corpus, after checking it again as a whole."""
+    documents = eb2_corpus_hash.read_corpus(folder / "corpus", folder / "labels.jsonl")
+
+    def rows(name):
+        return [json.loads(x) for x in (folder / name).read_text(encoding="utf-8").splitlines()]
+
+    labels = {r["doc_id"]: r for r in rows("labels.jsonl")}
+    roles = rows("roles.jsonl")
+    if sorted(r["doc_id"] for r in roles) != [name.removesuffix(".txt") for name, _ in documents]:
+        raise ValueError("roles.jsonl does not name exactly the documents of the corpus")
+    causes = json.loads((folder / "causes.json").read_text(encoding="utf-8"))
+    docs = [{"file": f"{r['doc_id']}.txt", "role": r["role"], "slot": r["slot"],
+             "regions": labels[r["doc_id"]]["regions"], "time_window": labels[r["doc_id"]]["time_window"],
+             "text": (folder / "corpus" / f"{r['doc_id']}.txt").read_text(encoding="utf-8")} for r in roles]
+    problems = check_corpus.check(docs, causes, slot_data(plan))
+    if problems:
+        raise ValueError(f"the corpus has {len(problems)} problems: " + "; ".join(problems[:5]))
+    return causes, roles
+
+
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--plan", required=True, type=Path)
     ap.add_argument("--written", type=Path, help="the --out directory of check_corpus.py")
     ap.add_argument("--out", required=True, type=Path)
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     if plan["split"] != "dev":
         ap.error("development plans only")
     causes = roles = None
     if args.written:
-        causes = json.loads((args.written / "causes.json").read_text(encoding="utf-8"))
-        roles = [json.loads(x) for x in (args.written / "roles.jsonl").read_text(encoding="utf-8").splitlines()]
+        given = args.out / "slot_data.json"
+        if given.exists() and json.loads(given.read_text(encoding="utf-8")) != slot_data(plan):
+            ap.error("the slot data in --out is not this plan's")
+        causes, roles = read_written(args.written, plan)
     specs, truth = build(plan, causes, roles)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "question_specs.jsonl").write_text(

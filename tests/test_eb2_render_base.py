@@ -23,7 +23,9 @@ def _load(name: str, path: Path):
     return mod
 
 
-base = _load("eb2_render_base", _ROOT / "eval" / "fixtures" / "eventbench2" / "render_base.py")
+_EB2 = _ROOT / "eval" / "fixtures" / "eventbench2"
+sys.path.insert(0, str(_EB2))  # render_base imports its neighbours by name
+base = _load("eb2_render_base", _EB2 / "render_base.py")
 
 pytestmark = pytest.mark.skipif(
     not (base.render_v2.DEFAULT_MAEDA_REPO / ".git").exists(), reason="MAEDA repository not available"

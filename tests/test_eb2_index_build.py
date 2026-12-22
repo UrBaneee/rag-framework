@@ -62,14 +62,14 @@ def corpus(tmp_path):
     return tmp_path
 
 
-def _run(tmp, system, out="built", max_usd="0.05", fail_at=0):
+def _run(tmp, system, out="built", max_usd="0.01", fail_at=0, extra=()):
     log = tmp / f"{out}.requests"
     runner = tmp / f"{out}.py"
     runner.write_text(_RUNNER.format(scripts=str(SCRIPTS), log=str(log), fail_at=fail_at,
                                      skip_code_check=system == "v2"))
     args = ["--system", system, "--phase", "dev", "--corpus", str(tmp / "corpus"), "--labels",
             str(tmp / "labels.jsonl"), "--out", str(tmp / out), "--key-file", str(tmp / "key.env"),
-            "--max-usd", max_usd]
+            "--max-usd", max_usd, "--ledger", str(tmp / "ledger.jsonl"), *extra]
     if system == "v1":
         args += ["--rag-root", str(V1)]
     done = subprocess.run([sys.executable, str(runner), *args], capture_output=True, text=True, cwd=str(tmp),
@@ -127,6 +127,23 @@ def test_a_failed_request_is_not_retried(corpus):
     assert done.returncode != 0 and requests == 2
     receipt = _receipt(corpus)
     assert receipt["complete"] is False and "index" not in receipt and receipt["usage"]["requests"] == 2
+
+
+def test_a_dry_run_reads_no_key_and_creates_nothing(corpus):
+    (corpus / "key.env").unlink()
+    done, requests = _run(corpus, "v2", extra=("--dry-run",))
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert '"documents": 3' in done.stdout and requests == 0
+    assert not (corpus / "built").exists() and not (corpus / "ledger.jsonl").exists()
+
+
+def test_the_total_limit_holds_across_runs_and_failures(corpus):
+    assert _run(corpus, "v2", "a", max_usd="0.02", fail_at=1)[0].returncode != 0
+    assert _run(corpus, "v2", "b", max_usd="0.02")[0].returncode == 0
+    done, requests = _run(corpus, "v2", "c", max_usd="0.02")
+    assert done.returncode != 0 and "nothing was sent" in done.stderr and requests == 0
+    assert not (corpus / "c").exists()
+    assert len((corpus / "ledger.jsonl").read_text().splitlines()) == 2
 
 
 def test_the_limit_is_checked_before_every_request():

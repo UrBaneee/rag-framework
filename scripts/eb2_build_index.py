@@ -10,7 +10,13 @@ no LLM enrichment.
 Spending: the key is read from ``--key-file`` into memory only (never the
 environment). Before anything is sent the script adds up an upper bound of the
 tokens (one per UTF-8 byte) and refuses if that exceeds ``--max-usd``; the same
-bound is checked again before every request. No request is retried. The
+bound is checked again before every request, so one run cannot pass
+``--max-usd``. No request is retried. Before sending, the run adds its whole
+``--max-usd`` to ``--ledger`` and is refused if the entries would exceed
+``--total-usd``, so all runs sharing one ledger, failed ones included, stay
+within that total. Both limits assume ``--price-per-million`` is the price the
+service charges. ``--dry-run`` checks the code and the corpus, prints the upper
+bound and stops: no key is read, nothing is created or sent. The
 pipeline asks for each document's vectors twice; they are sent once.
 
 ``--out`` must not exist. It gets ``rag.db``, ``indexes/`` and
@@ -20,12 +26,14 @@ with ``"complete": false``; remove the directory before another attempt.
     python scripts/eb2_build_index.py --system v1 --phase dev \
         --rag-root /Users/yintianyi/rag-framework-v1-final \
         --corpus <corpus dir> --labels <labels.jsonl> --out <dir> \
-        --key-file <env file> --max-usd 0.05 [--base-url URL]
+        --key-file <env file> --max-usd 0.012 --total-usd 0.05 \\
+        --ledger <file> [--base-url URL] [--dry-run]
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import platform
 import shutil
@@ -128,6 +136,18 @@ def openai_sender(key: str, base_url: str):
     return send
 
 
+def reserve(ledger: Path, system: str, phase: str, amount: float, total: float) -> None:
+    """Charge a run's whole limit to the ledger before it sends anything."""
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    with open(ledger, "a+", encoding="utf-8") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        handle.seek(0)
+        spent = sum(json.loads(line)["reserved_usd"] for line in handle if line.strip())
+        if spent + amount > total + 1e-12:
+            raise SystemExit(f"the ledger already holds {spent:.6f} USD of {total}; nothing was sent")
+        handle.write(json.dumps({"system": system, "phase": phase, "reserved_usd": amount}) + "\n")
+
+
 def _git(root: Path, *args: str) -> str:
     return subprocess.run(["git", "-C", str(root), *args], capture_output=True, text=True, check=True).stdout.strip()
 
@@ -210,13 +230,19 @@ def main(argv=None, sender=None) -> int:
     ap.add_argument("--base-url", default=DEFAULT_BASE_URL)
     ap.add_argument("--max-usd", required=True, type=float)
     ap.add_argument("--price-per-million", type=float, default=USD_PER_MILLION)
+    ap.add_argument("--total-usd", type=float, default=0.05, help="limit for all runs sharing --ledger")
+    ap.add_argument("--ledger", type=Path, help="required unless --dry-run")
+    ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args(argv)
+    if not args.dry_run and args.ledger is None:
+        ap.error("a real run needs --ledger")
     if args.system == "v1" and args.rag_root is None:
         ap.error("--system v1 needs --rag-root")
-    if args.max_usd <= 0 or args.price_per_million <= 0:
+    if args.max_usd <= 0 or args.total_usd <= 0 or args.price_per_million <= 0:
         ap.error("the limit and the price are positive")
     root = (args.rag_root or _REPO).resolve()
-    ch.refuse_sealed(args.corpus, args.labels, args.out, args.key_file, root)
+    ch.refuse_sealed(args.corpus, args.labels, args.out, args.key_file, root,
+                     *([args.ledger] if args.ledger else []))
     if args.out.exists():
         raise SystemExit("--out exists")
 
@@ -231,8 +257,11 @@ def main(argv=None, sender=None) -> int:
                       "usd_upper_bound": round(bound, 6), "limit_usd": args.max_usd}))
     if bound > args.max_usd:
         raise SystemExit("the corpus could cost more than the limit; nothing was sent")
+    if args.dry_run:
+        return 0
     meter._send = sender or openai_sender(read_key(args.key_file, args.key_name), args.base_url)
     import_from(root)
+    reserve(args.ledger, args.system, args.phase, args.max_usd, args.total_usd)
 
     out.mkdir(parents=True)
     receipt = {

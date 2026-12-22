@@ -8,10 +8,11 @@ Both use ``text-embedding-3-small``, 1536 dimensions and 512-token chunks, with
 no LLM enrichment.
 
 Spending: the key is read from ``--key-file`` into memory only (never the
-environment). Before anything is sent the script adds up an upper bound of the
-tokens (one per UTF-8 byte) and refuses if that exceeds ``--max-usd``; the same
-bound is checked again before every request, so one run cannot pass
-``--max-usd``. No request is retried. Before sending, the run adds its whole
+environment). Before every request the script adds an upper bound of its tokens
+(one per UTF-8 byte) to what was already counted and refuses if that could pass
+``--max-usd``. Before anything is sent it also refuses if the documents' bytes
+alone pass the limit (chunks overlap, so slightly more than that is sent).
+No request is retried. Before sending, the run adds its whole
 ``--max-usd`` to ``--ledger`` and is refused if the entries would exceed
 ``--total-usd``, so all runs sharing one ledger, failed ones included, stay
 within that total. Both limits assume ``--price-per-million`` is the price the
@@ -253,8 +254,8 @@ def main(argv=None, sender=None) -> int:
     texts = [(corpus / name).read_text(encoding="utf-8") for name in names]
     meter = Meter(None, args.max_usd, args.price_per_million)
     bound = meter.bound(texts)
-    print(json.dumps({"documents": len(names), "token_upper_bound": sum(len(t.encode()) for t in texts),
-                      "usd_upper_bound": round(bound, 6), "limit_usd": args.max_usd}))
+    print(json.dumps({"documents": len(names), "document_bytes": sum(len(t.encode()) for t in texts),
+                      "usd_if_one_token_per_byte": round(bound, 6), "limit_usd": args.max_usd}))
     if bound > args.max_usd:
         raise SystemExit("the corpus could cost more than the limit; nothing was sent")
     if args.dry_run:

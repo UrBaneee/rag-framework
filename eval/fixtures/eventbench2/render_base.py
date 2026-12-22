@@ -158,7 +158,7 @@ def render_base(
     consistency = render_v2.check_clean_consistency(clean_path, dirty_path)
     if not consistency["consistent"]:
         raise RuntimeError("dirty and clean tables are not related by the expected quality noise")
-    record = injection.build_record(captured["clean"], picks)
+    record = injection.build_record(captured["clean"], picks, clean_csv=clean_path, dirty_csv=dirty_path)
     if not injection.check_record(clean_path, dirty_path, record):
         raise RuntimeError("replaying the injection record does not give the dirty table")
     record_path = out_dir / "injection_record.json"

@@ -40,8 +40,29 @@ def _clean() -> pd.DataFrame:
 PICKS = {"missing": [1], "duplicate": [3, 1], "outlier": [0, 1, 4, 6, 7]}
 
 
-def test_record_separates_picked_from_changed():
-    record = inj.build_record(_clean(), PICKS)
+def _record(directory: Path) -> dict:
+    """The record of the invented table, with the two files it describes."""
+    clean_csv, dirty_csv = directory / "clean.csv", directory / "dirty.csv"
+    _clean().to_csv(clean_csv, index=False)
+    dirty_csv.write_text("dirty", encoding="utf-8")
+    return inj.build_record(_clean(), PICKS, clean_csv=clean_csv, dirty_csv=dirty_csv)
+
+
+def test_record_has_exactly_the_described_keys(tmp_path):
+    record = _record(tmp_path)
+    assert list(record) == ["injection_record_version", "clean_csv_sha256", "dirty_csv_sha256", "clean_rows",
+                            "dirty_rows", "outlier_factor", "counts", "changed_per_cell", "entries"]
+    assert record["injection_record_version"] == "eventbench2.injection_record/1"
+    assert record["clean_csv_sha256"] == inj.file_sha256(tmp_path / "clean.csv")
+    assert all(set(e) == {"class", "dirty_row", "source_row", "column", "changed"} for e in record["entries"])
+    classes = [e["class"] for e in record["entries"]]
+    assert classes == sorted(classes, key=inj.CLASSES.index)
+    appended = [e["dirty_row"] for e in record["entries"] if e["class"] == "duplicate"]
+    assert appended == list(range(6, 6 + len(appended)))
+
+
+def test_record_separates_picked_from_changed(tmp_path):
+    record = _record(tmp_path)
     assert record["dirty_rows"] == 8
     assert record["counts"] == {"missing": {"picked": 1, "changed": 1}, "duplicate": {"picked": 2, "changed": 2},
                                 "outlier": {"picked": 5, "changed": 2}}
@@ -50,9 +71,9 @@ def test_record_separates_picked_from_changed():
     assert record["changed_per_cell"]["South|2018-02"] == {"missing": 0, "duplicate": 1, "outlier": 1}
 
 
-def test_replay_all_classes_and_one_at_a_time():
+def test_replay_all_classes_and_one_at_a_time(tmp_path):
     clean = _clean()
-    record = inj.build_record(clean, PICKS)
+    record = _record(tmp_path)
     nan = np.nan
     np.testing.assert_array_equal(inj.replay(clean, record)["revenue"], [100, nan, 30, 40, 0, 60, 400, nan])
     np.testing.assert_array_equal(inj.replay(clean, record, ["missing"])["revenue"], [10, nan, 30, 40, 0, 60])
@@ -94,6 +115,8 @@ def test_render_writes_a_record_that_rebuilds_the_dirty_table_and_events_add_up(
     report = cf.render_counterfactuals(tmp_path / "a", events, **window)
     record = json.loads((tmp_path / "a" / "injection_record.json").read_text())
     assert inj.check_record(tmp_path / "a" / "sales_data_clean.csv", tmp_path / "a" / "sales_data.csv", record)
+    other = {**record, "dirty_csv_sha256": "0" * 64}
+    assert not inj.check_record(tmp_path / "a" / "sales_data_clean.csv", tmp_path / "a" / "sales_data.csv", other)
     assert record["counts"]["missing"]["picked"] == 120 and record["counts"]["duplicate"]["picked"] == 80
     assert not list((tmp_path / "a").glob("*event*"))
     assert all(v["revenue_rows_changed"] > 0 for v in report["events"].values())

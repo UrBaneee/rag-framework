@@ -3,12 +3,24 @@
 The renderer picks rows for three kinds of noise, in this order: blank 3% of
 ``revenue``, append copies of 2% of the rows, multiply ``revenue`` by 10 on 1%
 of the enlarged table. ``render_base`` notes the picks while it renders, and
-writes one entry per picked row. **The format is a proposal, not frozen.**
+writes one entry per picked row.
+Version 1; **a proposal until the handoff records it as frozen.**
 
 Row numbers are 0-based data rows. ``source_row`` is a row of the clean table;
 ``dirty_row`` a row of the dirty table. ``changed`` separates a pick that
 altered a value from one that did not (blank x 10 is still blank); an appended
 copy always counts as changed. The record holds no event content.
+
+For whoever reads it:
+
+* The copy of a blanked row is blank too, with a ``duplicate`` entry only:
+  a copy whose ``source_row`` is among the ``missing`` rows is blank.
+* Deleting either the original or the copy removes a duplicate; score by
+  source row. When x10 hit one of the two they are no longer identical, which
+  the ``outlier`` entries show.
+* The record and the clean table sit next to the dirty table. Only
+  ``sales_data.csv`` may go into the sandbox inputs; the others are for the
+  scorer.
 
 ``replay`` rebuilds the dirty table from the clean one, with all classes or with
 some of them (the single-class references of 2.7 #17).
@@ -17,16 +29,23 @@ some of them (the single-class references of 2.7 #17).
 from __future__ import annotations
 
 import collections
+import hashlib
+from pathlib import Path
 from typing import Iterable, Mapping, Sequence
 
-RECORD_VERSION = "eventbench2.injection_record/0.1-proposal"
+RECORD_VERSION = "eventbench2.injection_record/1"
 CLASSES = ("missing", "duplicate", "outlier")
 OUTLIER_FACTOR = 10
 
 
-def build_record(clean, picks: Mapping[str, Sequence[int]]) -> dict:
+def file_sha256(path) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def build_record(clean, picks: Mapping[str, Sequence[int]], *, clean_csv, dirty_csv) -> dict:
     """``clean`` is the table before noise; ``picks`` the renderer's row choices,
-    for ``outlier`` as positions in the table that already holds the copies."""
+    for ``outlier`` as positions in the table that already holds the copies.
+    ``clean_csv`` and ``dirty_csv`` are the written tables, recorded by hash."""
     n = len(clean)
     revenue = clean["revenue"].to_numpy()
 
@@ -52,6 +71,8 @@ def build_record(clean, picks: Mapping[str, Sequence[int]]) -> dict:
             per_cell["|".join(cells[e["source_row"]])][e["class"]] += 1
     return {
         "injection_record_version": RECORD_VERSION,
+        "clean_csv_sha256": file_sha256(clean_csv),
+        "dirty_csv_sha256": file_sha256(dirty_csv),
         "clean_rows": n,
         "dirty_rows": n + len(copies),
         "outlier_factor": OUTLIER_FACTOR,
@@ -95,6 +116,9 @@ def read_table(path):
 
 
 def check_record(clean_csv, dirty_csv, record: Mapping) -> bool:
-    """True when replaying the record on the clean table gives the dirty table."""
+    """True when both files are the recorded ones and replaying the record on the
+    clean table gives the dirty table."""
+    if (file_sha256(clean_csv), file_sha256(dirty_csv)) != (record["clean_csv_sha256"], record["dirty_csv_sha256"]):
+        return False
     dirty = read_table(dirty_csv)
     return len(dirty) == record["dirty_rows"] and replay(read_table(clean_csv), record).equals(dirty)

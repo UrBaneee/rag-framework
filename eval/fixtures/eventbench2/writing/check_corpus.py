@@ -27,6 +27,7 @@ import json
 import random
 import re
 import shutil
+import statistics
 import sys
 from collections import Counter
 from pathlib import Path
@@ -40,6 +41,10 @@ MIN_SINGLE_MONTH = 100  # background documents labelled one region, one whole mo
 MIN_BUSY_CELLS = 40  # non-slot region-months with two or more of those
 MAX_UNTIMED = 30
 MAX_ALL_REGIONS = 60
+#: Words of the programmes that ordinary documents must use as well, so that
+#: vocabulary does not pick out the programme documents. Singular or plural.
+SHARED_WORDS = ("order", "item", "price", "channel", "customer")
+MIN_WITH_WORD = {"background": 20, "other_matter": 4}
 _MONTH_NAMES = ("January", "February", "March", "April", "May", "June", "July", "August",
                 "September", "October", "November", "December")
 FORBIDDEN = {
@@ -184,6 +189,12 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         if bad_if:
             problems.append(message)
 
+    for role, need in MIN_WITH_WORD.items():
+        for word in SHARED_WORDS:
+            found = sum(bool(re.search(rf"(?i)\b{word}s?\b", d["text"])) for d in usable if d["role"] == role)
+            if found < need:
+                problems.append(f"{role}: {found} documents use '{word}', need {need}")
+
     shingles = [(d["file"], _shingles(d["text"])) for d in usable]
     for i, (a, x) in enumerate(shingles):
         for b, y in shingles[i + 1:]:
@@ -196,6 +207,16 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         if not isinstance(sentence, str) or not 5 <= len(sentence.split()) <= 40 or re.search(r"\d|doc_", sentence):
             problems.append(f"causes.json {ref}: one sentence of 5-40 words without digits or ids")
     return problems
+
+
+def length_report(docs: list[dict]) -> str:
+    """Words per document by role: documents, shortest, median, longest."""
+    lines = ["words by role (documents, min, median, max):"]
+    for role in ROLES:
+        sizes = [len(d["text"].split()) for d in docs if d.get("role") == role]
+        if sizes:
+            lines.append(f"  {role}: {len(sizes)}, {min(sizes)}, {statistics.median(sizes):g}, {max(sizes)}")
+    return "\n".join(lines)
 
 
 def build(docs: list[dict], out: Path, seed: int) -> None:
@@ -238,6 +259,7 @@ def main(argv=None) -> int:
     docs = [{**r, "text": (args.drafts / r["file"]).read_text(encoding="utf-8")}
             for r in rows if r.get("file") in on_disk]
     problems += check(docs, causes, slots)
+    print(length_report(docs))
     if problems:
         print("\n".join(problems))
         print(f"{len(problems)} problems; nothing written")

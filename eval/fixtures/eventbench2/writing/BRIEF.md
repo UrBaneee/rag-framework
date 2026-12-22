@@ -87,6 +87,23 @@ list: all regions; `null` window: no particular time).
   yearly company-wide documents do this).
 * Do not give slot months more background than other months.
 
+## Vocabulary and form must not give the programme documents away
+
+A reader must not be able to pick out reasons and programme documents by the
+words they use or by their shape. So `background` and `other_matter` documents
+share both, **without anything that could change what a sales record contains**:
+
+* Each of these words, singular or plural, appears in at least 20 `background`
+  and at least 4 `other_matter` documents: **order, item, price, channel,
+  customer**. For example: filing of past order forms, an inventory of display
+  items, reprinting price labels with unchanged prices, a survey of how a
+  channel's staff are trained, a customer newsletter about opening hours.
+* About 15 of the `background` and `other_matter` documents take the same form
+  as a programme: a named, dated, temporary scheme with a start and an end, about
+  something harmless (a recycling drive, a clean-desk fortnight, a badge renewal).
+  The script cannot check this; check it yourself.
+* The script prints document length by role. Keep the roles' lengths alike.
+
 ## What you hand in
 
 In `drafts/`:

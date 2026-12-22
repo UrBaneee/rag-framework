@@ -99,6 +99,9 @@ def _drafts(slots):
              for _ in range(28)]
     docs += [{"role": "background", "slot": None, "regions": [cc.REGIONS[i % 5]], "text": _text(rng),
               "time_window": {"start": "2019-01-01", "end": "2019-03-31"}} for i in range(44)]
+    for role, need in cc.MIN_WITH_WORD.items():
+        for d in [d for d in docs if d["role"] == role][:need]:
+            d["text"] += " Orders, an item, prices, the channel and customers."
     return [{"file": f"d{i}.txt", **d} for i, d in enumerate(docs)]
 
 
@@ -135,6 +138,7 @@ def test_a_conforming_corpus_passes_and_is_built_with_drawn_ids(corpus, tmp_path
     ("evidence_for_unexplained", "gets no evidence"), ("window", "exactly its month"),
     ("other_time", "months no slot has"), ("missing", "exactly one other_region"),
     ("duplicate", "nearly the same text"), ("causes", "one sentence for each"),
+    ("vocabulary", "background: 19 documents use 'channel', need 20"),
 ])
 def test_violations_are_reported(corpus, damage, expected):
     docs, causes, slots = corpus
@@ -155,6 +159,9 @@ def test_violations_are_reported(corpus, damage, expected):
         d["time_window"] = cc.month_window(next(s for s in slots if s["ref"] == d["slot"])["month"])
     elif damage == "missing":
         docs.remove(next(d for d in docs if d["role"] == "other_region"))
+    elif damage == "vocabulary":
+        d = next(d for d in docs if d["role"] == "background" and "channel" in d["text"])
+        d["text"] = d["text"].replace("channel", "corridor")
     elif damage == "duplicate":
         docs[-1]["text"] = docs[-2]["text"]
     else:

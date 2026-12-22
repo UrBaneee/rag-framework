@@ -1,0 +1,19 @@
+Style sheet: numbers, names and prices in internal texts
+
+In memos and minutes we write about our products in all sorts of ways. That makes it difficult to find anything later. These are the agreements.
+
+Item numbers are written without spaces or dots, and the name of the item comes after them, not before. Use the name from the catalogue and not the nickname, however apt it may be.
+
+If you mention a price, say from which list you took it, with the date of that list. Never write "about" in front of it.
+
+An order is referred to by its number. Do not add the name of the person who placed it unless the reader really needs to know.
+
+Write quantities in figures and do not begin a sentence with one.
+
+Do not copy a table from another document without mentioning where it comes from. A figure without a source starts to lead a life of its own, and a year later three memos refer to one another.
+
+If you attach a list of items, put it in the sequence of the catalogue. Sorting by name seems logical, until you find out that half of the names begin with "the".
+
+Use the full name of a department the first time. After that an abbreviation is all right, if there is one that exists outside your own head.
+
+These agreements hold for texts we write to one another. For letters and forms there are separate instructions.

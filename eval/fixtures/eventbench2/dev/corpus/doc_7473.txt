@@ -1,0 +1,15 @@
+Style sheet for internal texts
+
+Short words are better than long ones. Short sentences are better than long ones too, but not all of them, or the text will sound like a telegram.
+
+Say who does what. "The form must be handed in" leaves the reader wondering by whom and where.
+
+Avoid abbreviations. Everybody knows theirs, and nobody knows yours. In a survey only one colleague in ten could explain all the abbreviations in their own job description.
+
+Dates: day, month, year, with the month as a word, so that nobody confuses April with the fourth of something.
+
+Numbers under thirteen may be written as words. Do as you like, but do the same thing throughout.
+
+Do not underline. Do not use capital letters to shout.
+
+Read your text aloud before you send it. If you run out of breath, put in a full stop.

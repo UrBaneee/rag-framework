@@ -1,0 +1,14 @@
+IT Security, North region
+Summary of the pretend-phishing exercise, September 2024
+
+On 11 September 2024 we sent a made-up message to everyone with a mailbox at the Hallerton office. It thanked the reader for an order that he or she had never placed, for an item called "garden swan, large". Anyone who wanted to cancel it had to follow a link and enter a password.
+
+What happened: most people deleted the message or ignored it. Forty-one reported it with the button in the mail program, which is what we hope for. Nineteen followed the link. Six went on to type in a password. One person wrote back to say that she would like to keep the swan.
+
+Nobody is in trouble. The six have been asked to choose a new password and to join me for half an hour in the training room.
+
+How you could have spotted it: the price was given in a currency that no longer exists, there was no name at the bottom, and the sender's address ended in the wrong letters.
+
+What comes next: from the end of the month, messages from outside the company will carry a yellow bar at the top. It will not block anything. It is only there to make you look twice.
+
+Ingrid Vasari

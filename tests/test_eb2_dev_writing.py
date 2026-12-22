@@ -200,3 +200,26 @@ def test_a_finished_corpus_that_breaks_a_rule_is_refused(plan, corpus, tmp_path)
     (written / "causes.json").write_text(json.dumps(causes))
     with pytest.raises(ValueError, match="problems"):
         dq.read_written(written, plan)
+
+
+def test_the_committed_development_corpus_passes_and_matches_its_truth():
+    dev = _EB2 / "dev"
+    documents = dq.eb2_corpus_hash.read_corpus(dev / "corpus", dev / "labels.jsonl")
+
+    def rows(name):
+        return [json.loads(x) for x in (dev / name).read_text(encoding="utf-8").splitlines()]
+
+    labels, roles = {r["doc_id"]: r for r in rows("labels.jsonl")}, rows("roles.jsonl")
+    causes, slots = (json.loads((dev / n).read_text()) for n in ("causes.json", "slot_data.json"))
+    docs = [{"file": f"{r['doc_id']}.txt", "role": r["role"], "slot": r["slot"],
+             "regions": labels[r["doc_id"]]["regions"], "time_window": labels[r["doc_id"]]["time_window"],
+             "text": (dev / "corpus" / f"{r['doc_id']}.txt").read_text()} for r in roles]
+    assert len(documents) == len(docs) == 274
+    validate_corpus_labels(labels.values())
+    assert cc.check(docs, causes, slots) == []
+    of = {(r["region"], r["month"]): r["ref"] for r in slots}
+    for row in rows("truth.jsonl"):
+        ref = of[(row["region"], row["month"])]
+        assert row.get("cause") == causes.get(ref)
+        for key, wanted in (("evidence_docs", ("evidence",)), ("distractor_docs", dq.DISTRACTOR_ROLES)):
+            assert row[key] == dq._documents(roles, ref, wanted)

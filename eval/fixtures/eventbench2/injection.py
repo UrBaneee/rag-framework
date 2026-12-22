@@ -4,7 +4,7 @@ The renderer picks rows for three kinds of noise, in this order: blank 3% of
 ``revenue``, append copies of 2% of the rows, multiply ``revenue`` by 10 on 1%
 of the enlarged table. ``render_base`` notes the picks while it renders, and
 writes one entry per picked row.
-Version 1; **a proposal until the handoff records it as frozen.**
+Version 1, frozen (V2 handoff 2.7 #53, appendix JJ.2).
 
 Row numbers are 0-based data rows. ``source_row`` is a row of the clean table;
 ``dirty_row`` a row of the dirty table. ``changed`` separates a pick that

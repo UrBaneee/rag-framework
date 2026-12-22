@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Development questions of the event benchmark: specs, truth and writer slot data.
+
+Built from a development plan (``event_slots.py --split dev``):
+
+* ``question_specs.jsonl``: one ``eventbench2.question_spec/1`` record per
+  question: an attribution question for every one of the 15 slots and a
+  localization question for every event that has a localization scope.
+* ``truth.jsonl``: what maeda-owner's ``judge_events.py`` reads. A documented
+  event has no ``cause`` key until ``--causes`` supplies it, so that a judging
+  run without causes is refused.
+* ``slot_data.json``: the only slot information the document writer gets. It
+  has no ids, magnitudes or localization membership, and does not tell an
+  unrecorded event from a "no change" slot.
+
+Development data only.
+
+Usage::
+
+    python dev_questions.py --plan data/eventbench2/dev_seed1/plan.json --out dev
+    python dev_questions.py --plan <plan.json> --causes <causes.json> --out dev
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Mapping
+
+_HERE = Path(__file__).resolve().parent
+if str(_HERE) not in sys.path:
+    sys.path.insert(0, str(_HERE))
+import event_slots  # noqa: E402
+import slot_plan  # noqa: E402
+from question_spec import QuestionSpec  # noqa: E402
+
+CLASS_OF = {"documented": "documented", "unrecorded": "undocumented", "no_change": "no_change"}
+
+
+def _spec(spec_id: str, kind: str, slot: Mapping, region: str | None, start: str, end: str) -> QuestionSpec:
+    year = int(start[:4])
+    return QuestionSpec(
+        schema_version="eventbench2.question_spec/1", spec_id=spec_id, language="en", kind=kind,
+        measure=slot["metric"], aggregation="trimmed_mean", count_object=None, region=region,
+        months={"start": start, "end": end},
+        baseline={"years": [y for y in slot_plan.YEARS if y != year], "combine": "mean"},
+        missing_values="exclude", trim_share_each_tail=slot_plan.TRIM_SHARE, rounding=None, tolerance=None)
+
+
+def _slots(plan: Mapping) -> list[dict]:
+    """Events and "no change" slots together, in id order."""
+    events = [dict(e) for e in plan["events"]]
+    quiet = [{**s, "direction": None, "scope": None} for s in plan["no_change"]]
+    return sorted(events + quiet, key=lambda s: s["id"])
+
+
+def refs(plan: Mapping) -> dict[str, dict]:
+    """``s01``..: the writer's names for the slots, in calendar order."""
+    ordered = sorted(_slots(plan), key=lambda s: (s["month"], s["region"]))
+    return {f"s{i:02d}": s for i, s in enumerate(ordered, 1)}
+
+
+def slot_data(plan: Mapping) -> list[dict]:
+    out = []
+    for ref, s in refs(plan).items():
+        row = {"ref": ref, "class": "documented" if s["type"] == "documented" else "unexplained",
+               "region": s["region"], "month": s["month"]}
+        if s["type"] == "documented":
+            row |= {"measure": s["metric"], "direction": s["direction"]}
+        out.append(row)
+    return out
+
+
+def build(plan: Mapping, causes: Mapping[str, str] | None = None) -> tuple[list[QuestionSpec], list[dict]]:
+    """``(specs, truth rows)``; ``causes`` maps a writer ref to the recorded cause."""
+    ref_of = {s["id"]: ref for ref, s in refs(plan).items()}
+    documented = {ref_of[s["id"]] for s in _slots(plan) if s["type"] == "documented"}
+    if causes is not None and set(causes) != documented:
+        raise ValueError("causes must be given for exactly the documented slots")
+    specs, truth, loc = [], [], 0
+    for number, s in enumerate(_slots(plan), 1):
+        row = {"class": CLASS_OF[s["type"]], "region": s["region"], "month": s["month"],
+               "direction": s["direction"], "event_id": s["id"]}
+        if causes is not None and s["type"] == "documented":
+            row["cause"] = causes[ref_of[s["id"]]]
+        asked = [_spec(f"dev-att-{number:04d}", "attribution", s, s["region"], s["month"], s["month"])]
+        if s["scope"]:
+            loc += 1
+            cells = event_slots.scope_cells(s["scope"], s["region"], *map(int, s["month"].split("-")))
+            months = sorted({month for _, month in cells})
+            region = None if s["scope"] == "quarter_all_regions" else s["region"]
+            asked.append(_spec(f"dev-loc-{loc:04d}", "localization", s, region, months[0], months[-1]))
+        for spec in asked:
+            specs.append(spec)
+            truth.append({"spec_id": spec.spec_id, **row})
+    specs.sort(key=lambda x: x.spec_id)
+    truth.sort(key=lambda x: x["spec_id"])
+    if len({x.dedup_key() for x in specs}) != len(specs):
+        raise ValueError("two questions are the same")
+    return specs, truth
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--plan", required=True, type=Path)
+    ap.add_argument("--causes", type=Path)
+    ap.add_argument("--out", required=True, type=Path)
+    args = ap.parse_args()
+    plan = json.loads(args.plan.read_text(encoding="utf-8"))
+    if plan["split"] != "dev":
+        ap.error("development plans only")
+    causes = json.loads(args.causes.read_text(encoding="utf-8")) if args.causes else None
+    specs, truth = build(plan, causes)
+    args.out.mkdir(parents=True, exist_ok=True)
+    (args.out / "question_specs.jsonl").write_text(
+        "".join(s.model_dump_json() + "\n" for s in specs), encoding="utf-8")
+    (args.out / "truth.jsonl").write_text(
+        "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in truth), encoding="utf-8")
+    (args.out / "slot_data.json").write_text(json.dumps(slot_data(plan), indent=1) + "\n", encoding="utf-8")
+    print(f"{len(specs)} questions")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

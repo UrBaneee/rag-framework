@@ -5,10 +5,9 @@ A no-change slot is a (region, month range inside one year) whose deviation
 stays within ``theta`` under every reading of ``measures.window_deviations``.
 ``theta``, the seed and the counts have no defaults: the caller states them.
 
-Event slots are not generated here yet (their counts, shapes and magnitudes are
-not all ruled). Because an event also moves the baseline of the same months in
-other years, the check has to be run on the tables as finally rendered; counts
-on a no-event table are an upper bound.
+Event slots are in ``event_slots.py``. Because an event also moves the baseline
+of the same months in other years, the check has to be run on the tables as
+finally rendered; counts on a no-event table are an upper bound.
 
 Public code and development data only: the sealed seed and plan belong to the
 isolated session.

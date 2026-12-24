@@ -10,6 +10,10 @@ Directions are split evenly, regions used evenly, "no change" slots are one
 month and about one in four on units, the two localization scopes are used
 evenly, and upward revenue events keep the fourth-quarter caps.
 
+The test plan also says how each event is told (#126, ``form``): a chain of
+changes that ends in force or not, or the company's internal terms
+(``formal_terms.py``, in the plan as ``terms``).
+
 Development and test events have **separate tables** (#59): the development
 table is base seed 42, the test table another base seed. A test plan in which
 any event fails a check, or whose "no change" slots do not fit, is drawn again as
@@ -40,6 +44,7 @@ import numpy as np
 _HERE = Path(__file__).resolve().parent
 if str(_HERE) not in sys.path:
     sys.path.insert(0, str(_HERE))
+import formal_terms  # noqa: E402
 import measures as m  # noqa: E402
 import slot_plan  # noqa: E402
 
@@ -57,7 +62,11 @@ Q4_UP_CAP = {"North": 0.04, "West": 0.13}
 #: 2.7 #2: statistics whose position and direction must agree, per table.
 AGREEMENT = {"clean": ("mean", "trimmed_mean", "median"), "dirty": ("trimmed_mean", "median")}
 COUNTS = {"dev": {"documented": 8, "unrecorded": 2, "no_change": 5, "localization": 3},
-          "test": {"documented": 41, "unrecorded": 12, "no_change": 27, "localization": 20}}
+          "test": {"documented": 35, "unrecorded": 18, "no_change": 27, "localization": 20}}
+#: How the test events are told (2.7 #126): the localization events and the rest.
+FORMS = {"localization": {"chain_applied": 7, "chain_not_applied": 7, "indirect": 6},
+         "other": {"chain_applied": 11, "chain_not_applied": 11, "indirect": 11}}
+FORM_TYPE = {"chain_applied": "documented", "chain_not_applied": "unrecorded", "indirect": "documented"}
 DEV_TABLE_SEED = 42
 MAX_ATTEMPTS = 10
 
@@ -132,6 +141,36 @@ def _place(rng: random.Random, specs: list[dict], occupied: list[Cell], reserved
     return out
 
 
+def assign_forms(events: list[dict], *, seed: int, attempt: int, terms: Mapping) -> None:
+    """Give each test event its form, and with it its type, by seed.
+
+    Localization events: each scope holds three or four of each chain form and
+    three indirect ones. An indirect event's month must have a trading period,
+    and a chain's month must have an earlier month in the data for its dated
+    documents. Its own random source, so that positions and magnitudes do not depend on it.
+    """
+    rng = random.Random(f"forms:{seed}:{attempt}")
+    more = rng.sample(("chain_applied", "chain_not_applied"), 2)  # which form the first scope has four of
+    groups = []
+    for i, scope in enumerate(SCOPES):
+        counts = {"chain_applied": 3, "chain_not_applied": 3, "indirect": 3, more[i]: 4}
+        groups.append(([e for e in events if e["scope"] == scope], counts))
+    groups.append(([e for e in events if not e["scope"]], FORMS["other"]))
+    for members, counts in groups:
+        forms = [form for form, n in counts.items() for _ in range(n)]
+        if len(forms) != len(members):
+            raise ValueError("the events do not match the forms")
+        for _ in range(1000):
+            rng.shuffle(forms)
+            if all(formal_terms.term(terms, e["region"], e["month"]) if f == "indirect"
+                   else e["month"] > f"{YEARS[0]}-01" for e, f in zip(members, forms)):
+                break
+        else:
+            raise ValueError("the forms do not fit the events' months")
+        for e, form in zip(members, forms):
+            e["form"], e["type"] = form, FORM_TYPE[form]
+
+
 def plan_events(
     *, split: str, seed: int, documented: int, unrecorded: int, no_change: int, localization: int,
     attempt: int = 1,
@@ -163,11 +202,21 @@ def plan_events(
             break
     else:
         raise ValueError("the events do not fit")
+    events = sorted(events, key=lambda e: e["id"])
+    extra = {}
+    if split == "test":
+        counts = {"documented": documented, "unrecorded": unrecorded, "no_change": no_change,
+                  "localization": localization}
+        if counts != COUNTS["test"]:
+            raise ValueError("the test plan has the ruled counts, which fix the forms")
+        extra["terms"] = formal_terms.make_terms(seed)
+        assign_forms(events, seed=seed, attempt=attempt, terms=extra["terms"])
     return {
+        **extra,
         "split": split, "seed": seed, "attempt": attempt,
         "counts": {"documented": documented, "unrecorded": unrecorded, "no_change": no_change,
                    "localization": localization},
-        "events": sorted(events, key=lambda e: e["id"]),
+        "events": events,
         "no_change_ids": sorted(ids[n:]),
     }
 

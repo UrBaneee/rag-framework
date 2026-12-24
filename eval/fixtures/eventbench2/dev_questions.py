@@ -175,13 +175,13 @@ def build(
                 row["void_docs"] = [{**doc, "part": role.removeprefix("void_")}
                                     for role in check_corpus.VOID_ROLES
                                     for doc in _documents(roles, ref_of[s["id"]], (role,))]
-        asked = [_spec(f"dev-att-{number:04d}", "attribution", s, s["region"], s["month"], s["month"])]
+        asked = [_spec(f"{plan['split']}-att-{number:04d}", "attribution", s, s["region"], s["month"], s["month"])]
         if s["scope"]:
             loc += 1
             cells = event_slots.scope_cells(s["scope"], s["region"], *map(int, s["month"].split("-")))
             months = sorted({month for _, month in cells})
             region = None if s["scope"] == "quarter_all_regions" else s["region"]
-            asked.append(_spec(f"dev-loc-{loc:04d}", "localization", s, region, months[0], months[-1]))
+            asked.append(_spec(f"{plan['split']}-loc-{loc:04d}", "localization", s, region, months[0], months[-1]))
         if hard_only:  # ids were given out above, so they are those of the full set
             asked = asked[:1] if hard else []
         for spec in asked:
@@ -247,7 +247,7 @@ def build_design(
             spec = attribution[slot["id"]]
         elif q["kind"] == "localization" and slot["direction"] and str(q["year"]) == slot["month"][:4]:
             loc += 1
-            spec = _spec(f"dev-loc-{loc:04d}", "localization", slot, None, f"{q['year']}-01", f"{q['year']}-12")
+            spec = _spec(f"{plan['split']}-loc-{loc:04d}", "localization", slot, None, f"{q['year']}-01", f"{q['year']}-12")
         else:
             raise ValueError(f"{ref}: attribution, or localization in the year of a slot with a change")
         row = {"spec_id": spec.spec_id,

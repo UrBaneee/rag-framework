@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the drafts of the development documents and, if they pass, build the corpus.
+"""Check the drafts of the event benchmark's documents and, if they pass, build the corpus.
 
 Standard library only, so that the writing session needs nothing but this file,
 ``BRIEF.md`` and ``slot_data.json``.
@@ -29,6 +29,19 @@ documents, of which only the last says whether it applied) or ``indirect`` (the
 documents name a supply group, trading year and period, not a region or month).
 Their roles are ``chain``, ``indirect``, ``look_alike`` and ``reference``.
 ``--drop doc_NNNN ...`` (with ``--base``) leaves single base documents out.
+
+The formal set's slot data is an object ``{"format", "reference", "slots"}``
+instead of a list. Its rules are stricter (names of the development set are
+refused, the reference documents must give exactly its tables, every chain ends
+as ``ending`` says, each look-alike uses the terms listed for it).
+``--pool DIR`` adds the background documents of a finished corpus (the public
+pool) after the drafts have passed, and writes the combined corpus with all ids
+drawn anew. ``--built DIR`` checks a finished corpus again, as a whole.
+``--redact`` prints only pass or fail and counts: no file, slot, region, month
+or name.
+
+    python3 check_corpus.py --drafts drafts --slots slot_data.json --out out --pool <public corpus>
+    python3 check_corpus.py --built out --slots slot_data.json --redact
 
 ``--base`` adds the drafts to a finished corpus: its documents, ids and causes
 are kept, ``drafts/`` needs no ``causes.json``, the new ids are unused ones, and
@@ -85,6 +98,31 @@ FORBIDDEN = {
         r"spiked?|surged?|declined?|jumped|slumped)\b|\b(increase|decrease|rise|drop|growth|decline|spike|surge) "
         r"in (the )?(sales|revenues?|units)\b"),
 }
+
+
+FORMAL_FORMAT = "eventbench2.formal_slots/1"
+#: Names the development documents use, refused in the formal set.
+RESERVED_NAMES = (
+    "Alder Extra", "Anvil Minimum", "Badger Ration", "Breakwater", "Cinder Path", "Copperfield",
+    "Cormorant Double", "Curlew Minimum", "Damson Limit", "Dormouse Share", "Finch Sixes", "Gannet Minimum",
+    "Harbour Case", "Hornbeam Large Pack", "Ibex Share", "Kestrel", "Kingfisher Threes", "Lantern Notice",
+    "Lapwing Short Pack", "Larkspur", "Linnet Cap", "Magnolia Minimum", "Maple Fives", "Marten Limit",
+    "Nightjar Limit", "Otter Twofold", "Pared Set", "Pewter Ceiling", "Plover Sixes", "Rowan Case",
+    "Saffron Step", "Silver Pine", "Siskin Share", "Sycamore Trays", "Teasel Holdback", "Tessera",
+    "Thimble Case", "Walnut Trio", "Brackwater", "Dunmore Junction", "Hallerton", "Marl Bend", "Tolliver")
+FORMAL_FORBIDDEN = {
+    "a slot's number": r"\bs\d{2}\b",
+    "a name of the development documents": r"(?i)\b(" + "|".join(RESERVED_NAMES) + r")\b",
+}
+
+
+def parse_slot_data(data) -> tuple[list[dict], dict | None]:
+    """``(slots, reference)``: a list of slots, or the formal set's object."""
+    if isinstance(data, list):
+        return data, None
+    if data.get("format") != FORMAL_FORMAT:
+        raise ValueError("slot data is a list, or the formal set's object")
+    return data["slots"], data["reference"]
 
 
 def month_window(month: str) -> dict:
@@ -185,6 +223,11 @@ def _term_problem(d: dict, slot: dict, slot_cells: set) -> str | None:
             return "the indirect document uses the slot's own terms"
     elif cell in slot_cells or {k: terms[k] for k in wanted} == wanted:
         return "a look-alike resolves to a region and month that are no slot"
+    else:
+        listed = slot["indirect"]["look_alikes"]
+        if isinstance(listed, list) and {k: terms[k] for k in wanted} not in [
+                {k: x[k] for k in wanted} for x in listed]:
+            return "a look-alike uses the terms the slot data lists for it"
     return None
 
 
@@ -223,8 +266,15 @@ def _form_counts(docs: list[dict], by_ref: dict) -> list[str]:
         plan = s.get("indirect")
         if plan:
             want = int(s["class"] == "documented")
-            if found["indirect"] != want or found["look_alike"] != plan["look_alikes"]:
-                problems.append(f"{ref}: {want} indirect and {plan['look_alikes']} look_alike documents")
+            listed = plan["look_alikes"]
+            number = len(listed) if isinstance(listed, list) else listed
+            if found["indirect"] != want or found["look_alike"] != number:
+                problems.append(f"{ref}: {want} indirect and {number} look_alike documents")
+            elif isinstance(listed, list):
+                used = {tuple(d["terms"].get(k) for k in ("group", "year", "period"))
+                        for d in own if d["role"] == "look_alike" and isinstance(d.get("terms"), dict)}
+                if len(used) != number:
+                    problems.append(f"{ref}: one look_alike document for each of the listed terms")
             if want and found["evidence"]:
                 problems.append(f"{ref}: the indirect document replaces the evidence documents")
 
@@ -243,6 +293,61 @@ def _form_counts(docs: list[dict], by_ref: dict) -> list[str]:
     problems += [f"terms {k}: given two meanings" for k, v in sorted(meanings.items()) if len(v) > 1]
     if any("indirect" in s for s in by_ref.values()) and sum(d["role"] == "reference" for d in docs) < 2:
         problems.append("reference: documents that explain the supply groups and the periods")
+    return problems
+
+
+def _ending_problems(docs: list[dict], by_ref: dict) -> list[str]:
+    """Formal set: how long each chain's labels run, and one evidence per real chain."""
+    problems = []
+    for ref, s in by_ref.items():
+        if "chains" not in s:
+            continue
+        own = [d for d in docs if d["slot"] == ref]
+        if any(c.get("real") for c in s["chains"]) and sum(d["role"] == "evidence" for d in own) != 1:
+            problems.append(f"{ref}: a real chain has exactly one evidence document")
+        (other,) = [c for c in s["chains"] if not c.get("real")]
+        last = month_window(s["month"])["end"]
+        for real in (True, False):
+            links = [d for d in own if d["role"] == "chain" and d.get("real") is real and d["time_window"]]
+            to = None if real else other.get("to_month")
+            ends = {d["time_window"]["end"] for d in links}
+            if not links:
+                continue
+            if to is None and ends != {last}:
+                problems.append(f"{ref}: the links of this chain name no later month")
+            if to is not None:
+                end = month_window(to)["end"]
+                naming = [d for d in links if d["time_window"]["end"] == end
+                          and _MONTH_NAMES[int(to[5:]) - 1] in d["text"] and to[:4] in d["text"]]
+                if not naming or ends - {last, end}:
+                    problems.append(f"{ref}: a moved arrangement has a link naming {to}, labelled up to its end")
+    return problems
+
+
+def _reference_problems(docs: list[dict], reference: dict) -> list[str]:
+    """Formal set: one document for each table of the reference, saying exactly it."""
+    texts = [d["text"] for d in docs if d["role"] == "reference"]
+    tables = []
+    for directory in reference["directories"]:
+        phrases = [f"from {directory['in_force_from']}"]
+        if directory["in_force_to"]:
+            phrases.append(f"to {directory['in_force_to']}")
+        pattern = rf"(?m)^\W*supply group (\d)\s*:.*\b({'|'.join(REGIONS)}) region\b"
+        tables.append(("directory of supply groups", pattern, directory["supply_groups"], phrases))
+    gap = reference["no_period"]
+    for i, calendar_ in enumerate(reference["calendars"]):
+        phrases = [calendar_["trading_years"]] + ([gap["from"], gap["to"]] if i else [])
+        pattern = rf"(?m)^\W*period (\d{{1,2}})\s*:\s*({'|'.join(_MONTH_NAMES)})\b"
+        tables.append(("trading calendar", pattern, calendar_["periods"], phrases))
+    problems = []
+    for number, (what, pattern, wanted, phrases) in enumerate(tables, 1):
+        matching = [t for t in texts if dict(re.findall(pattern, t)) == wanted
+                    and all(p in " ".join(t.split()) for p in phrases)]
+        if len(matching) != 1:
+            problems.append(f"reference table {number} ({what}): exactly one document gives it, "
+                            f"with {phrases} and one line for each entry")
+    if len(texts) != len(tables):
+        problems.append(f"reference: {len(tables)} documents, found {len(texts)}")
     return problems
 
 
@@ -295,8 +400,14 @@ def _shingles(text: str) -> set:
     return {tuple(words[i:i + 5]) for i in range(len(words) - 4)}
 
 
-def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
-    """``docs``: manifest rows with ``text`` added. Returns the problems found."""
+def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict | None = None,
+          pools: int = 1) -> list[str]:
+    """``docs``: manifest rows with ``text`` added. Returns the problems found.
+
+    ``reference``: the formal set's tables, which also turns on its rules.
+    ``pools``: how many background pools the documents hold; the limits on
+    background documents are per pool.
+    """
     problems: list[str] = []
     by_ref = {s["ref"]: s for s in slots}
     slot_cells = {(s["region"], s["month"]) for s in slots}
@@ -328,7 +439,11 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
             bad(f"{role} documents have {low}-{high} words, this one has {len(text.split())}")
         if not text.isascii():
             bad("plain English ASCII only")
-        for what, pattern in FORBIDDEN.items():
+        # The public pool was written with the development set and uses its depot
+        # names, so a combined corpus is not held to the formal rules there: its
+        # own background documents passed them as drafts.
+        formal = reference and not (pools > 1 and role == "background")
+        for what, pattern in (FORBIDDEN | (FORMAL_FORBIDDEN if formal else {})).items():
             found = re.search(pattern, text)
             if found:
                 bad(f"contains {what}: {found[0]!r}")
@@ -409,9 +524,12 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
                 problems.append(f"{ref}: the name {name!r} is also used by {others[0]}")
 
     problems += _form_counts(usable, by_ref)
+    if reference:
+        problems += _ending_problems(usable, by_ref) + _reference_problems(usable, reference)
     background = [d for d in usable if d["role"] == "background"]
-    if not BACKGROUND[0] <= len(background) <= BACKGROUND[1]:
-        problems.append(f"background: {BACKGROUND[0]}-{BACKGROUND[1]} documents, found {len(background)}")
+    low, high = BACKGROUND[0] * pools, BACKGROUND[1] * pools
+    if not low <= len(background) <= high:
+        problems.append(f"background: {low}-{high} documents, found {len(background)}")
     cells, covered = Counter(), set()
     for d in background:
         regions, window = d["regions"] or list(REGIONS), d["time_window"]
@@ -427,11 +545,14 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
     everywhere = sum(d["regions"] is None for d in background)
     missing = len(REGIONS) * len(YEARS) * 12 - len(covered)
     for bad_if, message in (
-            (single < MIN_SINGLE_MONTH, f"background: {single} one-region one-month documents, need {MIN_SINGLE_MONTH}"),
+            (single < MIN_SINGLE_MONTH * pools,
+             f"background: {single} one-region one-month documents, need {MIN_SINGLE_MONTH * pools}"),
             (busy < MIN_BUSY_CELLS, f"background: {busy} non-slot region-months with two such documents, "
                                     f"need {MIN_BUSY_CELLS}"),
-            (untimed > MAX_UNTIMED, f"background: {untimed} without a time window, at most {MAX_UNTIMED}"),
-            (everywhere > MAX_ALL_REGIONS, f"background: {everywhere} for all regions, at most {MAX_ALL_REGIONS}"),
+            (untimed > MAX_UNTIMED * pools,
+             f"background: {untimed} without a time window, at most {MAX_UNTIMED * pools}"),
+            (everywhere > MAX_ALL_REGIONS * pools,
+             f"background: {everywhere} for all regions, at most {MAX_ALL_REGIONS * pools}"),
             (missing > 0, f"background: {missing} region-months are covered by no document")):
         if bad_if:
             problems.append(message)
@@ -439,8 +560,9 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
     for role, need in MIN_WITH_WORD.items():
         for word in SHARED_WORDS:
             found = sum(bool(re.search(rf"(?i)\b{word}s?\b", d["text"])) for d in usable if d["role"] == role)
-            if found < need:
-                problems.append(f"{role}: {found} documents use '{word}', need {need}")
+            wanted = need * (pools if role == "background" else 1)
+            if found < wanted:
+                problems.append(f"{role}: {found} documents use '{word}', need {wanted}")
 
     shingles = [(d["file"], _shingles(d["text"])) for d in usable]
     for i, (a, x) in enumerate(shingles):
@@ -518,21 +640,36 @@ def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset())
         (out / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="ascii")
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--drafts", required=True, type=Path)
-    ap.add_argument("--slots", required=True, type=Path)
-    ap.add_argument("--out", required=True, type=Path)
-    ap.add_argument("--base", type=Path, help="a finished corpus to add the drafts to")
-    ap.add_argument("--withhold", nargs="+", default=[], help="slots whose base evidence is left out")
-    ap.add_argument("--drop", nargs="+", default=[], help="base documents to leave out, by id")
-    ap.add_argument("--id-seed", type=int, help="for tests; otherwise drawn from the system")
-    args = ap.parse_args(argv)
-    if (args.withhold or args.drop) and not args.base:
-        ap.error("--withhold and --drop need --base")
-    if args.out.exists():
-        ap.error("--out exists; remove it first")
-    slots = json.loads(args.slots.read_text(encoding="utf-8"))
+def _finished(folder: Path, slots: list[dict], reference: dict | None) -> tuple[int, list[str]]:
+    """``(documents, problems)`` of a finished corpus: folder, lists and every rule."""
+    docs, causes = read_base(folder)
+    present = {p.name for p in (folder / "corpus").iterdir() if not p.name.startswith(".")}
+    listed = [json.loads(x)["doc_id"] for x in (folder / "labels.jsonl").read_text(encoding="utf-8").splitlines()]
+    problems = []
+    if present != {d["file"] for d in docs} or sorted(listed) != sorted(d["doc_id"] for d in docs):
+        problems.append("corpus/, labels.jsonl and roles.jsonl do not name the same documents")
+    background = sum(d["role"] == "background" for d in docs)
+    problems += check([{k: v for k, v in d.items() if k != "doc_id"} for d in docs], causes, slots,
+                      reference=reference, pools=2 if background > BACKGROUND[1] else 1)
+    return len(docs), problems
+
+
+def _run(args, ap) -> int:
+    slots, reference = parse_slot_data(json.loads(args.slots.read_text(encoding="utf-8")))
+
+    def failed(problems):
+        if not args.redact:
+            print("\n".join(problems))
+        print(f"failed: {len(problems)} problems; nothing written")
+        return 1
+
+    if args.built:
+        number, problems = _finished(args.built, slots, reference)
+        if problems:
+            return failed(problems)
+        print(f"passed: {number} documents")
+        return 0
+
     rows = [json.loads(x) for x in (args.drafts / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if x]
     base, causes = read_base(args.base) if args.base else (
         [], json.loads((args.drafts / "causes.json").read_text(encoding="utf-8")))
@@ -542,7 +679,7 @@ def main(argv=None) -> int:
     if args.drop:
         missing = set(args.drop) - {d["doc_id"] for d in base}
         if missing:
-            ap.error(f"--drop: not in the base corpus: {sorted(missing)}")
+            ap.error(f"--drop: {len(missing)} of these are not in the base corpus")
         base = [d for d in base if d["doc_id"] not in args.drop]
     problems = []
     listed = [r.get("file") for r in rows]
@@ -552,18 +689,57 @@ def main(argv=None) -> int:
     docs = [{**r, "text": (args.drafts / r["file"]).read_text(encoding="utf-8")}
             for r in rows if r.get("file") in on_disk]
     # doc_id is how a base document is told apart, not a manifest key
-    problems += check([{k: v for k, v in d.items() if k != "doc_id"} for d in base] + docs, causes, slots)
+    combined = [{k: v for k, v in d.items() if k != "doc_id"} for d in base] + docs
+    problems += check(combined, causes, slots, reference=reference)
     docs = base + docs
-    print(length_report(docs))
+    pools = 1
+    if args.pool and not problems:
+        pool = [{k: v for k, v in d.items() if k != "doc_id"} for d in read_base(args.pool)[0]
+                if d["role"] == "background"]
+        docs, pools = docs + pool, 2
+        problems += check(docs, causes, slots, reference=reference, pools=pools)
+    if not args.redact:
+        print(length_report(docs))
     if problems:
-        print("\n".join(problems))
-        print(f"{len(problems)} problems; nothing written")
-        return 1
+        return failed(problems)
     build(docs, args.out, args.id_seed if args.id_seed is not None else random.SystemRandom().randrange(2**62),
           taken)
     (args.out / "causes.json").write_text(json.dumps(causes, indent=1) + "\n", encoding="ascii")
     print(f"passed: {len(docs)} documents, {sum(len(d['text'].split()) for d in docs)} words")
     return 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--drafts", type=Path)
+    ap.add_argument("--slots", required=True, type=Path)
+    ap.add_argument("--out", type=Path)
+    ap.add_argument("--built", type=Path, help="check a finished corpus again, writing nothing")
+    ap.add_argument("--base", type=Path, help="a finished corpus to add the drafts to")
+    ap.add_argument("--pool", type=Path, help="formal set: a finished corpus whose background documents to add")
+    ap.add_argument("--withhold", nargs="+", default=[], help="slots whose base evidence is left out")
+    ap.add_argument("--drop", nargs="+", default=[], help="base documents to leave out, by id")
+    ap.add_argument("--id-seed", type=int, help="for tests; otherwise drawn from the system")
+    ap.add_argument("--redact", action="store_true", help="print pass or fail and counts only")
+    args = ap.parse_args(argv)
+    if (args.withhold or args.drop) and not args.base:
+        ap.error("--withhold and --drop need --base")
+    if args.built:
+        if args.drafts or args.out or args.base or args.pool:
+            ap.error("--built goes with --slots and --redact only")
+    elif not (args.drafts and args.out):
+        ap.error("--drafts and --out, or --built")
+    elif args.pool and args.base:
+        ap.error("--pool does not go with --base")
+    elif args.out.exists():
+        ap.error("--out exists; remove it first")
+    try:
+        return _run(args, ap)
+    except Exception as exc:
+        if not args.redact:
+            raise
+        print(f"failed: could not run ({type(exc).__name__})")
+        return 1
 
 
 if __name__ == "__main__":

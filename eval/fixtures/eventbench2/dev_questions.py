@@ -19,6 +19,14 @@ Built from a development plan (``event_slots.py --split dev``):
 ``labels.jsonl``, ``roles.jsonl`` names the same documents, every rule of
 ``writing/check_corpus.py`` holds on the finished files, and the slot data in
 ``--out`` is the one this plan gives (the one the writer had).
+Hard questions: ``--void`` names a design file that maps a writer ref to a
+notice that never took effect (``kind`` cancelled, postponed or corrected;
+``measure``; ``direction``; ``to_month`` or ``to_region``). The slot data then
+carries it as ``void``, and the truth rows of such a slot get ``void_kind`` and
+``void_docs`` (``part`` notice or record). The two documents are neither evidence
+nor distractors. ``--hard-only`` keeps only the attribution questions of the
+slots in the design.
+
 * ``slot_data.json``: the only slot information the document writer gets. It
   has no ids, magnitudes or localization membership, and does not tell an
   unrecorded event from a "no change" slot.
@@ -75,13 +83,34 @@ def refs(plan: Mapping) -> dict[str, dict]:
     return {f"s{i:02d}": s for i, s in enumerate(ordered, 1)}
 
 
-def slot_data(plan: Mapping) -> list[dict]:
+VOID_KINDS = {"cancelled": None, "postponed": "to_month", "corrected": "to_region"}
+
+
+def _check_void(ref: str, void: Mapping, slot: Mapping) -> None:
+    kind = void.get("kind")
+    if kind not in VOID_KINDS:
+        raise ValueError(f"{ref}: kind is one of {sorted(VOID_KINDS)}")
+    extra = {VOID_KINDS[kind]} - {None}
+    if set(void) != {"kind", "measure", "direction"} | extra:
+        raise ValueError(f"{ref}: a {kind} arrangement has kind, measure, direction {sorted(extra)}")
+    if void["measure"] != slot["metric"] or void["direction"] not in ("up", "down"):
+        raise ValueError(f"{ref}: the arrangement changes the measure the question asks about, up or down")
+    if slot["direction"] and void["direction"] != slot["direction"]:
+        raise ValueError(f"{ref}: the arrangement goes the way the data does")
+
+
+def slot_data(plan: Mapping, void: Mapping[str, Mapping] | None = None) -> list[dict]:
     out = []
+    if void and set(void) - set(refs(plan)):
+        raise ValueError("the void design names a slot the plan does not have")
     for ref, s in refs(plan).items():
         row = {"ref": ref, "class": "documented" if s["type"] == "documented" else "unexplained",
                "region": s["region"], "month": s["month"]}
         if s["type"] == "documented":
             row |= {"measure": s["metric"], "direction": s["direction"]}
+        if void and ref in void:
+            _check_void(ref, void[ref], s)
+            row["void"] = dict(void[ref])
         out.append(row)
     return out
 
@@ -95,7 +124,8 @@ def _documents(roles: list[Mapping], ref: str, wanted: tuple[str, ...]) -> list[
 
 
 def build(
-    plan: Mapping, causes: Mapping[str, str] | None = None, roles: list[Mapping] | None = None
+    plan: Mapping, causes: Mapping[str, str] | None = None, roles: list[Mapping] | None = None,
+    void: Mapping[str, Mapping] | None = None, hard_only: bool = False
 ) -> tuple[list[QuestionSpec], list[dict]]:
     """``(specs, truth rows)``. Both or neither of ``causes`` (writer ref to the
     recorded cause) and ``roles`` (the checker's ``roles.jsonl``)."""
@@ -118,6 +148,13 @@ def build(
                 row["cause"] = causes[ref]
             row["evidence_docs"] = _documents(roles, ref, ("evidence",))
             row["distractor_docs"] = _documents(roles, ref, DISTRACTOR_ROLES)
+        hard = bool(void) and ref_of[s["id"]] in void
+        if hard:
+            row["void_kind"] = void[ref_of[s["id"]]]["kind"]
+            if causes is not None:
+                row["void_docs"] = [{**doc, "part": role.removeprefix("void_")}
+                                    for role in check_corpus.VOID_ROLES
+                                    for doc in _documents(roles, ref_of[s["id"]], (role,))]
         asked = [_spec(f"dev-att-{number:04d}", "attribution", s, s["region"], s["month"], s["month"])]
         if s["scope"]:
             loc += 1
@@ -125,6 +162,8 @@ def build(
             months = sorted({month for _, month in cells})
             region = None if s["scope"] == "quarter_all_regions" else s["region"]
             asked.append(_spec(f"dev-loc-{loc:04d}", "localization", s, region, months[0], months[-1]))
+        if hard_only:  # ids were given out above, so they are those of the full set
+            asked = asked[:1] if hard else []
         for spec in asked:
             specs.append(spec)
             truth.append({"spec_id": spec.spec_id, **row})
@@ -135,7 +174,7 @@ def build(
     return specs, truth
 
 
-def read_written(folder: Path, plan: Mapping) -> tuple[dict, list[dict]]:
+def read_written(folder: Path, plan: Mapping, void: Mapping | None = None) -> tuple[dict, list[dict]]:
     """``(causes, roles)`` of a finished corpus, after checking it again as a whole."""
     documents = eb2_corpus_hash.read_corpus(folder / "corpus", folder / "labels.jsonl")
 
@@ -149,8 +188,9 @@ def read_written(folder: Path, plan: Mapping) -> tuple[dict, list[dict]]:
     causes = json.loads((folder / "causes.json").read_text(encoding="utf-8"))
     docs = [{"file": f"{r['doc_id']}.txt", "role": r["role"], "slot": r["slot"],
              "regions": labels[r["doc_id"]]["regions"], "time_window": labels[r["doc_id"]]["time_window"],
-             "text": (folder / "corpus" / f"{r['doc_id']}.txt").read_text(encoding="utf-8")} for r in roles]
-    problems = check_corpus.check(docs, causes, slot_data(plan))
+             "text": (folder / "corpus" / f"{r['doc_id']}.txt").read_text(encoding="utf-8")}
+            | ({"name": r["name"]} if "name" in r else {}) for r in roles]
+    problems = check_corpus.check(docs, causes, slot_data(plan, void))
     if problems:
         raise ValueError(f"the corpus has {len(problems)} problems: " + "; ".join(problems[:5]))
     return causes, roles
@@ -161,23 +201,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--plan", required=True, type=Path)
     ap.add_argument("--written", type=Path, help="the --out directory of check_corpus.py")
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--void", type=Path, help="the design of the hard questions")
+    ap.add_argument("--hard-only", action="store_true", help="only the questions of the hard slots")
     args = ap.parse_args(argv)
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     if plan["split"] != "dev":
         ap.error("development plans only")
+    if args.hard_only and not args.void:
+        ap.error("--hard-only needs --void")
+    void = json.loads(args.void.read_text(encoding="utf-8")) if args.void else None
     causes = roles = None
     if args.written:
         given = args.out / "slot_data.json"
-        if given.exists() and json.loads(given.read_text(encoding="utf-8")) != slot_data(plan):
+        if given.exists() and json.loads(given.read_text(encoding="utf-8")) != slot_data(plan, void):
             ap.error("the slot data in --out is not this plan's")
-        causes, roles = read_written(args.written, plan)
-    specs, truth = build(plan, causes, roles)
+        causes, roles = read_written(args.written, plan, void)
+    specs, truth = build(plan, causes, roles, void, args.hard_only)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "question_specs.jsonl").write_text(
         "".join(s.model_dump_json() + "\n" for s in specs), encoding="utf-8")
     (args.out / "truth.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in truth), encoding="utf-8")
-    (args.out / "slot_data.json").write_text(json.dumps(slot_data(plan), indent=1) + "\n", encoding="utf-8")
+    (args.out / "slot_data.json").write_text(json.dumps(slot_data(plan, void), indent=1) + "\n", encoding="utf-8")
     print(f"{len(specs)} questions")
     return 0
 

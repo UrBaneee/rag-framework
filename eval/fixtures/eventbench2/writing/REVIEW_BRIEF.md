@@ -21,6 +21,14 @@ computer and do not use the web. If something is unclear, ask the user.
   `direction` (`up` or `down`) there. `causes.json` states that reason.
 * `unexplained`: no document may give or suggest a reason for any change there.
 
+Some cells also have `void`: there, one document announces an arrangement of the
+given `measure` and `direction`, and another says that it never took effect
+(`cancelled`; `postponed` to `to_month`; or `corrected`, meaning it was for
+`to_region`). Neither counts as a reason, and the announcing document is not a
+finding **provided the other leaves no doubt**. It is one if the two are not
+clearly about the same arrangement, or if a careful reader of both could still
+think it applied in that cell.
+
 A change lasts one calendar month, covers all products and channels of one
 region, and changes what **each sales record** contains, not how many records
 there are.
@@ -38,6 +46,13 @@ that could change what a sales record contains? If it does, note from its text
 which region or regions and which period, including open-ended or company-wide
 ones, and compare that with every cell. Such a document about a region and month
 that is **not** in the list is expected and is not a finding.
+
+For every cell with `void`, check that both documents exist: an announcement that
+reads as in force, with no sign that it was later voided, and a document of
+another kind, dated before the first day, that names the arrangement, region and
+month and says which of the three happened. Where it moved to another month or
+region, check that it contradicts nothing there. In a `documented` cell neither
+may mention the recorded programme.
 
 Then, for every `documented` cell, check that at least one document gives the
 reason in `causes.json` for that region and month, clearly enough that a reader
@@ -57,6 +72,8 @@ One JSON object per line in `findings.jsonl`:
 | `reason_unclear` | the document that should give it does not say what was done, where or when |
 | `reason_wrong_kind` | the reason does not fit the measure or the direction |
 | `states_outcome` | it says what happened to sales, revenue or units sold |
+| `void_missing` | a cell with `void` lacks the announcement or the document that voids it; `file` is `null` or the one found |
+| `void_unclear` | the pair leaves doubt that the arrangement did not apply, or does not fit its `void` entry |
 | `reveals_setup` | wording that shows which documents are planted, or what the right answer is |
 
 When in doubt, report it and say why. Finish by telling the user how many

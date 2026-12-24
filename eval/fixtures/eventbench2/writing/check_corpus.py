@@ -13,6 +13,15 @@ and ``labels.jsonl`` (for the index), and, kept outside the index,
 documents). The ids are drawn at random here, so neither file names nor their
 order says anything about a document.
 
+A slot row of ``slot_data.json`` may carry ``void`` (``kind``, ``measure``,
+``direction`` and, unless cancelled, ``to_month`` or ``to_region``). Such a slot
+has one ``void_notice`` and one ``void_record``; their manifest lines, and their
+lines in ``roles.jsonl``, also give the arrangement's ``name``.
+
+``--base`` adds the drafts to a finished corpus: its documents, ids and causes
+are kept, ``drafts/`` needs no ``causes.json``, the new ids are unused ones, and
+the combined corpus is checked as a whole.
+
 The checks are mechanical. They cannot tell whether a text explains a change;
 the brief asks for that review separately.
 """
@@ -34,7 +43,8 @@ from pathlib import Path
 
 REGIONS = ("Central", "East", "North", "South", "West")
 YEARS = range(2017, 2025)
-ROLES = ("evidence", "other_matter", "other_time", "other_region", "background")
+VOID_ROLES = ("void_notice", "void_record")  # a notice that never took effect, and what says so
+ROLES = ("evidence", "other_matter", "other_time", "other_region", *VOID_ROLES, "background")
 LENGTH = {role: (120, 300) for role in ROLES} | {"background": (100, 300)}
 BACKGROUND = (190, 210)
 MIN_SINGLE_MONTH = 100  # background documents labelled one region, one whole month
@@ -87,6 +97,35 @@ def bad_labels(regions, window) -> str | None:
     return None
 
 
+def _void_labels(d: dict, slot: dict, slot_cells: set) -> str | None:
+    """What is wrong with the labels or the text of a void document, if anything."""
+    void, region, month, text = slot["void"], slot["region"], slot["month"], d["text"]
+    own = month_window(month)
+    regions, window, named = [region], own, [region, month]
+    if d["role"] == "void_record" and void["kind"] == "postponed":
+        to = void["to_month"]
+        if to <= month or (region, to) in slot_cells:
+            return "a postponed arrangement moves to a later month that no slot of the region has"
+        window, named = {"start": own["start"], "end": month_window(to)["end"]}, named + [to]
+    elif d["role"] == "void_record" and void["kind"] == "corrected":
+        to = void["to_region"]
+        if to == region or (to, month) in slot_cells:
+            return "a corrected notice meant another region that is not a slot that month"
+        regions, named = sorted([region, to]), named + [to]
+    if d["regions"] != regions or d["time_window"] != window:
+        return f"{d['role']} of a {void['kind']} arrangement is labelled {regions} {window}"
+    for item in named:
+        if item in REGIONS:
+            if item not in text:
+                return f"the text must name the {item} region"
+        elif _MONTH_NAMES[int(item[5:]) - 1] not in text or item[:4] not in text:
+            return f"the text must name the month and year of {item}"
+    flat = " ".join(text.split()).lower()
+    if " ".join(d["name"].split()).lower() not in flat:
+        return f"the text must name the arrangement, {d['name']!r}"
+    return None
+
+
 def _shingles(text: str) -> set:
     words = re.findall(r"[a-z]+", text.lower())
     return {tuple(words[i:i + 5]) for i in range(len(words) - 4)}
@@ -105,8 +144,9 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         def bad(message, name=name):
             problems.append(f"{name}: {message}")
 
-        if set(d) != {"file", "role", "slot", "regions", "time_window", "text"}:
-            bad("manifest keys are file, role, slot, regions, time_window")
+        named = {"name"} if role in VOID_ROLES else set()
+        if set(d) != {"file", "role", "slot", "regions", "time_window", "text"} | named:
+            bad("manifest keys are file, role, slot, regions, time_window" + (", name" if named else ""))
             continue
         if role not in ROLES or (slot is None) != (role == "background") or (slot and slot not in by_ref):
             bad("role or slot is not valid")
@@ -129,6 +169,14 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         if role == "background":
             continue
         s, regions, window = by_ref[slot], d["regions"], d["time_window"]
+        if role in VOID_ROLES:
+            if "void" not in s:
+                bad(f"{slot} has no void arrangement in the slot data")
+            elif not isinstance(d["name"], str) or not d["name"].strip():
+                bad("name is the arrangement's name")
+            elif _void_labels(d, s, slot_cells):
+                bad(_void_labels(d, s, slot_cells))
+            continue
         if regions is None or len(regions) != 1 or window is None:
             bad("a document written for a slot names one region and has a time window")
             continue
@@ -161,6 +209,23 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         for role in ("other_time", "other_region"):
             if count[ref, role] != 1:
                 problems.append(f"{ref}: exactly one {role} document")
+
+    for ref, s in by_ref.items():
+        if "void" not in s:
+            continue
+        for role in VOID_ROLES:
+            if count[ref, role] != 1:
+                problems.append(f"{ref}: exactly one {role} document")
+        names = {d["name"] for d in usable if d["slot"] == ref and d["role"] in VOID_ROLES
+                 and isinstance(d.get("name"), str)}
+        if len(names) > 1:
+            problems.append(f"{ref}: the notice and the record give the same name")
+        for name in sorted(names):
+            flat = " ".join(name.split()).lower()
+            others = [d["file"] for d in usable if flat and flat in " ".join(d["text"].split()).lower()
+                      and not (d["slot"] == ref and d["role"] in VOID_ROLES)]
+            if others:
+                problems.append(f"{ref}: the name {name!r} is also used by {others[0]}")
 
     background = [d for d in usable if d["role"] == "background"]
     if not BACKGROUND[0] <= len(background) <= BACKGROUND[1]:
@@ -219,9 +284,31 @@ def length_report(docs: list[dict]) -> str:
     return "\n".join(lines)
 
 
+def read_base(folder: Path) -> tuple[list[dict], dict]:
+    """``(docs, causes)`` of a finished corpus, each document with its ``doc_id``."""
+
+    def rows(name):
+        return [json.loads(x) for x in (folder / name).read_text(encoding="utf-8").splitlines()]
+
+    labels = {r["doc_id"]: r for r in rows("labels.jsonl")}
+    docs = []
+    for r in rows("roles.jsonl"):
+        data = (folder / "corpus" / f"{r['doc_id']}.txt").read_bytes()
+        label = labels[r["doc_id"]]
+        if hashlib.sha256(data).hexdigest() != label["content_sha256"]:
+            raise ValueError(f"{r['doc_id']} of the base corpus is not the listed text")
+        docs.append({**r, "file": f"{r['doc_id']}.txt", "regions": label["regions"],
+                     "time_window": label["time_window"], "text": data.decode("ascii")})
+    return docs, json.loads((folder / "causes.json").read_text(encoding="utf-8"))
+
+
 def build(docs: list[dict], out: Path, seed: int) -> None:
+    """Documents that already have a ``doc_id`` keep it."""
     rng = random.Random(seed)
-    numbers = rng.sample(range(1, 10_000), len(docs))
+    kept = {int(d["doc_id"][4:]) for d in docs if "doc_id" in d}
+    new = sum("doc_id" not in d for d in docs)
+    drawn = iter(rng.sample([n for n in range(1, 10_000) if n not in kept], new))
+    numbers = [int(d["doc_id"][4:]) if "doc_id" in d else next(drawn) for d in docs]
     (out / "corpus").mkdir(parents=True)
     (out / "background").mkdir()
     labels, roles = [], []
@@ -234,7 +321,8 @@ def build(docs: list[dict], out: Path, seed: int) -> None:
         labels.append({"schema_version": "eventbench2.doc_labels/1", "doc_id": doc_id,
                        "content_sha256": hashlib.sha256(data).hexdigest(),
                        "regions": d["regions"], "time_window": d["time_window"]})
-        roles.append({"doc_id": doc_id, "role": d["role"], "slot": d["slot"]})
+        roles.append({"doc_id": doc_id, "role": d["role"], "slot": d["slot"]}
+                     | ({"name": d["name"]} if d["role"] in VOID_ROLES else {}))
     for name, rows in (("labels.jsonl", labels), ("roles.jsonl", roles)):
         (out / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="ascii")
 
@@ -244,13 +332,15 @@ def main(argv=None) -> int:
     ap.add_argument("--drafts", required=True, type=Path)
     ap.add_argument("--slots", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--base", type=Path, help="a finished corpus to add the drafts to")
     ap.add_argument("--id-seed", type=int, help="for tests; otherwise drawn from the system")
     args = ap.parse_args(argv)
     if args.out.exists():
         ap.error("--out exists; remove it first")
     slots = json.loads(args.slots.read_text(encoding="utf-8"))
     rows = [json.loads(x) for x in (args.drafts / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if x]
-    causes = json.loads((args.drafts / "causes.json").read_text(encoding="utf-8"))
+    base, causes = read_base(args.base) if args.base else (
+        [], json.loads((args.drafts / "causes.json").read_text(encoding="utf-8")))
     problems = []
     listed = [r.get("file") for r in rows]
     on_disk = {p.name for p in args.drafts.glob("*.txt")}
@@ -258,7 +348,9 @@ def main(argv=None) -> int:
         problems.append("manifest.jsonl lists every .txt file in drafts/ exactly once")
     docs = [{**r, "text": (args.drafts / r["file"]).read_text(encoding="utf-8")}
             for r in rows if r.get("file") in on_disk]
-    problems += check(docs, causes, slots)
+    # doc_id is how a base document is told apart, not a manifest key
+    problems += check([{k: v for k, v in d.items() if k != "doc_id"} for d in base] + docs, causes, slots)
+    docs = base + docs
     print(length_report(docs))
     if problems:
         print("\n".join(problems))

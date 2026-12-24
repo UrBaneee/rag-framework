@@ -223,3 +223,139 @@ def test_the_committed_development_corpus_passes_and_matches_its_truth():
         assert row.get("cause") == causes.get(ref)
         for key, wanted in (("evidence_docs", ("evidence",)), ("distractor_docs", dq.DISTRACTOR_ROLES)):
             assert row[key] == dq._documents(roles, ref, wanted)
+
+
+# -- hard questions: a notice that never took effect -------------------------
+
+
+def _design(plan):
+    """One arrangement of each kind, on three slots."""
+    cells = {(s["region"], s["month"]) for s in dq.slot_data(plan)}
+    design = {}
+    for kind, (ref, slot) in zip(("cancelled", "postponed", "corrected"), dq.refs(plan).items()):
+        row = {"kind": kind, "measure": slot["metric"], "direction": slot["direction"] or "up"}
+        if kind == "postponed":
+            row["to_month"] = next(f"{y}-{m:02d}" for y in cc.YEARS for m in range(1, 13)
+                                   if f"{y}-{m:02d}" > slot["month"] and (slot["region"], f"{y}-{m:02d}") not in cells)
+        if kind == "corrected":
+            row["to_region"] = next(r for r in cc.REGIONS if (r, slot["month"]) not in cells)
+        design[ref] = row
+    return design
+
+
+def _void_drafts(plan, design):
+    rng = random.Random(9)
+    docs = []
+    for number, (ref, void) in enumerate(design.items()):
+        slot = dq.refs(plan)[ref]
+        region, month, name = slot["region"], slot["month"], f"Quillfeather Rule {'ABC'[number]}"
+        own = cc.month_window(month)
+        for role in cc.VOID_ROLES:
+            regions, window, to = [region], own, ""
+            if role == "void_record" and void["kind"] == "postponed":
+                window = {"start": own["start"], "end": cc.month_window(void["to_month"])["end"]}
+                to = dt.date.fromisoformat(void["to_month"] + "-01").strftime("%B %Y")
+            if role == "void_record" and void["kind"] == "corrected":
+                regions, to = sorted([region, void["to_region"]]), void["to_region"]
+            when = dt.date.fromisoformat(month + "-01").strftime("%B %Y")
+            docs.append({"file": f"v{len(docs)}.txt", "role": role, "slot": ref, "regions": regions,
+                         "time_window": window, "name": name,
+                         "text": _text(rng, f"{name}, {region} region, {when}. {to}")})
+    return docs
+
+
+def test_hard_slots_get_one_notice_and_one_record(plan, corpus):
+    docs, causes, _ = corpus
+    design = _design(plan)
+    slots = dq.slot_data(plan, design)
+    assert [r["ref"] for r in slots if "void" in r] == list(design)
+    extra = _void_drafts(plan, design)
+    assert cc.check(docs + extra, causes, slots) == []
+    assert any("exactly one void_record" in p for p in cc.check(docs + extra[:1], causes, slots))
+    assert any("no void arrangement" in p for p in cc.check(docs + extra, causes, dq.slot_data(plan)))
+
+
+@pytest.mark.parametrize("damage,expected", [
+    ("one_region", "is labelled"), ("short_window", "is labelled"), ("notice_window", "is labelled"),
+    ("unnamed", "must name the arrangement"), ("other_name", "give the same name"),
+    ("reused", "is also used by"), ("target_slot", "not a slot that month"), ("target_month", "later month"),
+    ("no_new_month", "month and year of"), ("no_name_key", "manifest keys"),
+])
+def test_void_violations_are_reported(plan, corpus, damage, expected):
+    docs, causes, _ = corpus
+    design = _design(plan)
+    slots, extra = dq.slot_data(plan, design), _void_drafts(plan, design)
+    cancelled, postponed, corrected = (extra[i:i + 2] for i in (0, 2, 4))
+    if damage == "one_region":
+        corrected[1]["regions"] = corrected[0]["regions"]
+    elif damage == "short_window":
+        postponed[1]["time_window"] = postponed[0]["time_window"]
+    elif damage == "notice_window":
+        postponed[0]["time_window"] = postponed[1]["time_window"]
+    elif damage == "unnamed":
+        cancelled[1]["text"] = cancelled[1]["text"].replace("Quillfeather", "Other")
+    elif damage == "other_name":
+        cancelled[1]["name"] = "Quillfeather"
+    elif damage == "reused":
+        docs[-1]["text"] += " Quillfeather Rule A."
+    elif damage in ("target_slot", "target_month"):
+        ref = list(design)[2 if damage == "target_slot" else 1]
+        row = next(s for s in slots if s["ref"] == ref)
+        if damage == "target_slot":
+            row["void"]["to_region"] = row["region"]
+        else:
+            row["void"]["to_month"] = row["month"]
+    elif damage == "no_new_month":
+        postponed[1]["text"] = _text(random.Random(3), postponed[0]["text"].split(".")[0] + ".")
+    else:
+        del cancelled[0]["name"]
+    assert any(expected in p for p in cc.check(docs + extra, causes, slots))
+
+
+def test_the_void_design_must_follow_the_question(plan):
+    design = _design(plan)
+    ref = list(design)[0]
+    for change in ({"measure": "nothing"}, {"direction": "sideways"}, {"kind": "lost"}, {"to_month": "2020-01"}):
+        with pytest.raises(ValueError):
+            dq.slot_data(plan, {ref: {**design[ref], **change}})
+
+
+def test_adding_to_a_finished_corpus_keeps_its_documents(plan, corpus, tmp_path):
+    docs, causes, slots = corpus
+    base = tmp_path / "base"
+    cc.build(docs, base, seed=2)
+    (base / "causes.json").write_text(json.dumps(causes))
+    design = _design(plan)
+    drafts = tmp_path / "drafts"
+    drafts.mkdir()
+    extra = _void_drafts(plan, design)
+    for d in extra:
+        (drafts / d["file"]).write_text(d["text"], encoding="ascii")
+    (drafts / "manifest.jsonl").write_text(
+        "".join(json.dumps({k: v for k, v in d.items() if k != "text"}) + "\n" for d in extra))
+    (tmp_path / "slots.json").write_text(json.dumps(dq.slot_data(plan, design)))
+    out = tmp_path / "out"
+    assert cc.main(["--drafts", str(drafts), "--slots", str(tmp_path / "slots.json"), "--base", str(base),
+                    "--out", str(out), "--id-seed", "3"]) == 0
+
+    def lines(folder, name):
+        return (folder / name).read_text().splitlines()
+
+    for name in ("labels.jsonl", "roles.jsonl"):
+        assert set(lines(base, name)) < set(lines(out, name))
+        assert len(lines(out, name)) == len(docs) + len(extra)
+    for path in (base / "corpus").iterdir():
+        assert (out / "corpus" / path.name).read_bytes() == path.read_bytes()
+
+    (tmp_path / "plan.json").write_text(json.dumps({**plan, "split": "dev"}))
+    (tmp_path / "void.json").write_text(json.dumps(design))
+    args = ["--plan", str(tmp_path / "plan.json"), "--written", str(out), "--void", str(tmp_path / "void.json"),
+            "--hard-only", "--out", str(tmp_path / "hard")]
+    assert dq.main(args) == 0
+    specs, truth = (lines(tmp_path / "hard", n) for n in ("question_specs.jsonl", "truth.jsonl"))
+    full = [s.model_dump_json() for s in dq.build(plan)[0]]
+    assert len(specs) == len(truth) == 3 and set(specs) < set(full)
+    for row in map(json.loads, truth):
+        assert row["void_kind"] in dq.VOID_KINDS
+        assert [d["part"] for d in row["void_docs"]] == ["notice", "record"]
+        assert not {d["doc_id"] for d in row["void_docs"]} & {d["doc_id"] for d in row["distractor_docs"]}

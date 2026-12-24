@@ -1,0 +1,53 @@
+{
+ "s02": {
+  "kind": "cancelled",
+  "measure": "revenue",
+  "direction": "up"
+ },
+ "s03": {
+  "kind": "corrected",
+  "measure": "revenue",
+  "direction": "down",
+  "to_region": "South"
+ },
+ "s07": {
+  "kind": "postponed",
+  "measure": "revenue",
+  "direction": "up",
+  "to_month": "2021-02"
+ },
+ "s08": {
+  "kind": "postponed",
+  "measure": "units",
+  "direction": "down",
+  "to_month": "2021-03"
+ },
+ "s09": {
+  "kind": "cancelled",
+  "measure": "revenue",
+  "direction": "down"
+ },
+ "s10": {
+  "kind": "corrected",
+  "measure": "revenue",
+  "direction": "down",
+  "to_region": "Central"
+ },
+ "s11": {
+  "kind": "postponed",
+  "measure": "revenue",
+  "direction": "up",
+  "to_month": "2023-03"
+ },
+ "s14": {
+  "kind": "corrected",
+  "measure": "units",
+  "direction": "up",
+  "to_region": "West"
+ },
+ "s15": {
+  "kind": "cancelled",
+  "measure": "revenue",
+  "direction": "down"
+ }
+}

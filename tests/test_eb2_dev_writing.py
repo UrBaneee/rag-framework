@@ -359,3 +359,36 @@ def test_adding_to_a_finished_corpus_keeps_its_documents(plan, corpus, tmp_path)
         assert row["void_kind"] in dq.VOID_KINDS
         assert [d["part"] for d in row["void_docs"]] == ["notice", "record"]
         assert not {d["doc_id"] for d in row["void_docs"]} & {d["doc_id"] for d in row["distractor_docs"]}
+
+
+def test_the_committed_hard_corpus_is_the_development_one_plus_the_void_pairs():
+    dev, hard = _EB2 / "dev", _EB2 / "dev_hard"
+    dq.eb2_corpus_hash.read_corpus(hard / "corpus", hard / "labels.jsonl")
+
+    def lines(folder, name):
+        return (folder / name).read_text(encoding="utf-8").splitlines()
+
+    for name in ("labels.jsonl", "roles.jsonl"):
+        assert set(lines(dev, name)) < set(lines(hard, name))
+    for path in (dev / "corpus").iterdir():
+        assert (hard / "corpus" / path.name).read_bytes() == path.read_bytes()
+    validate_corpus_labels(map(json.loads, lines(hard, "labels.jsonl")))
+    docs, causes = cc.read_base(hard)
+    assert len(docs) == 292 and causes == json.loads((dev / "causes.json").read_text())
+    slots = json.loads((hard / "slot_data.json").read_text())
+    design = json.loads((hard / "void_design.json").read_text())
+    assert cc.check([{k: v for k, v in d.items() if k != "doc_id"} for d in docs], causes, slots) == []
+    assert {s["ref"]: s["void"] for s in slots if "void" in s} == design
+    assert [{k: v for k, v in s.items() if k != "void"} for s in slots] == json.loads(
+        (dev / "slot_data.json").read_text())
+
+    truth = list(map(json.loads, lines(hard, "truth.jsonl")))
+    before = {r["spec_id"]: r for r in map(json.loads, lines(dev, "truth.jsonl"))}
+    assert len(truth) == len(design) == 9 and set(lines(hard, "question_specs.jsonl")) < set(
+        lines(dev, "question_specs.jsonl"))
+    roles = {d["doc_id"]: d for d in docs}
+    for row in truth:
+        assert {k: v for k, v in row.items() if not k.startswith("void_")} == before[row["spec_id"]]
+        notice, record = row["void_docs"]
+        assert (notice["part"], record["part"]) == ("notice", "record")
+        assert [roles[d["doc_id"]]["role"] for d in (notice, record)] == list(cc.VOID_ROLES)

@@ -1,0 +1,19 @@
+Procedure for a data leak
+
+A data leak is any situation in which personal details end up with someone who should not have them. A letter in the wrong envelope is a leak. So is a laptop left on a train.
+
+Step 1. Tell the privacy officer at once, by telephone. Do not wait until you are sure.
+
+Step 2. Undo what can be undone. Ask the person who got the wrong e-mail to delete it and to confirm that they have.
+
+Step 3. Write down what happened, when, and whose details are concerned.
+
+Step 4. The privacy officer decides whether the authorities have to be informed. This must be done within three days, which is why speed matters.
+
+Step 5. The people concerned are told if they could suffer from it.
+
+All leaks are entered in a register, including the small ones that need not be reported to anyone outside. Twice a year the privacy officer looks for patterns. That is how we discovered that most wrong envelopes came from one folding machine, and that the suggestions in the address line of the mail program cause more trouble than thieves do.
+
+Suppliers who process personal data for us have to report a leak to us within a day. This is laid down in their contract.
+
+You will not be punished for reporting your own mistake. You might be for keeping quiet about it.

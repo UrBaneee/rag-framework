@@ -1,0 +1,190 @@
+[
+ {
+  "ref": "s01",
+  "class": "unexplained",
+  "region": "West",
+  "month": "2017-12",
+  "chains": [
+   {
+    "measure": "revenue",
+    "direction": "down",
+    "final": "not_in_force"
+   }
+  ]
+ },
+ {
+  "ref": "s02",
+  "class": "unexplained",
+  "region": "West",
+  "month": "2018-06"
+ },
+ {
+  "ref": "s03",
+  "class": "documented",
+  "region": "North",
+  "month": "2018-08",
+  "measure": "revenue",
+  "direction": "down",
+  "indirect": {
+   "group": 3,
+   "year": 2018,
+   "period": 10,
+   "measure": "revenue",
+   "direction": "down",
+   "look_alikes": 2
+  }
+ },
+ {
+  "ref": "s04",
+  "class": "documented",
+  "region": "South",
+  "month": "2019-05",
+  "measure": "revenue",
+  "direction": "up",
+  "chains": [
+   {
+    "real": true,
+    "final": "in_force"
+   },
+   {
+    "measure": "revenue",
+    "direction": "up",
+    "final": "not_in_force"
+   }
+  ]
+ },
+ {
+  "ref": "s05",
+  "class": "unexplained",
+  "region": "East",
+  "month": "2019-09"
+ },
+ {
+  "ref": "s06",
+  "class": "unexplained",
+  "region": "West",
+  "month": "2020-08"
+ },
+ {
+  "ref": "s07",
+  "class": "unexplained",
+  "region": "West",
+  "month": "2020-11",
+  "chains": [
+   {
+    "measure": "revenue",
+    "direction": "up",
+    "final": "not_in_force"
+   }
+  ]
+ },
+ {
+  "ref": "s08",
+  "class": "unexplained",
+  "region": "Central",
+  "month": "2020-12"
+ },
+ {
+  "ref": "s09",
+  "class": "documented",
+  "region": "Central",
+  "month": "2022-03",
+  "measure": "revenue",
+  "direction": "down",
+  "chains": [
+   {
+    "real": true,
+    "final": "in_force"
+   },
+   {
+    "measure": "revenue",
+    "direction": "down",
+    "final": "not_in_force"
+   }
+  ]
+ },
+ {
+  "ref": "s10",
+  "class": "unexplained",
+  "region": "East",
+  "month": "2022-12"
+ },
+ {
+  "ref": "s11",
+  "class": "documented",
+  "region": "East",
+  "month": "2023-01",
+  "measure": "revenue",
+  "direction": "up",
+  "indirect": {
+   "group": 3,
+   "year": 2022,
+   "period": 10,
+   "measure": "revenue",
+   "direction": "up",
+   "look_alikes": 2
+  }
+ },
+ {
+  "ref": "s12",
+  "class": "unexplained",
+  "region": "East",
+  "month": "2023-07",
+  "indirect": {
+   "group": 3,
+   "year": 2023,
+   "period": 4,
+   "measure": "revenue",
+   "direction": "up",
+   "look_alikes": 2
+  }
+ },
+ {
+  "ref": "s13",
+  "class": "documented",
+  "region": "Central",
+  "month": "2024-02",
+  "measure": "units",
+  "direction": "down",
+  "chains": [
+   {
+    "real": true,
+    "final": "in_force"
+   },
+   {
+    "measure": "units",
+    "direction": "down",
+    "final": "not_in_force"
+   }
+  ]
+ },
+ {
+  "ref": "s14",
+  "class": "documented",
+  "region": "North",
+  "month": "2024-09",
+  "measure": "units",
+  "direction": "up",
+  "indirect": {
+   "group": 4,
+   "year": 2024,
+   "period": 6,
+   "measure": "units",
+   "direction": "up",
+   "look_alikes": 2
+  }
+ },
+ {
+  "ref": "s15",
+  "class": "unexplained",
+  "region": "South",
+  "month": "2024-10",
+  "chains": [
+   {
+    "measure": "revenue",
+    "direction": "down",
+    "final": "not_in_force"
+   }
+  ]
+ }
+]

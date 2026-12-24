@@ -1,0 +1,24 @@
+Instruction to order desks, West region
+Cooper Rounding
+Runs 1 to 31 March 2020
+
+Summary
+For one month every order in the West region is rounded up to the next multiple of five items.
+
+Reason
+We have been left with a large stock of dividers that make five compartments in a box. The box supplier is changing the design in April 2020 and will not take the old dividers back. Using them up during March avoids sending them to the tip. A box with an empty compartment arrives with broken contents, as we found out in the trial, so every compartment has to be filled.
+
+Procedure
+1. Take the customer's request.
+2. Round up: one to five items becomes five, six to ten becomes ten, and so forth.
+3. Tell the customer the rounded number and the total. Each item is charged at the list price.
+4. Write a single order for the rounded number.
+
+Range
+Every product, every channel. The web shop has been set to accept multiples of five only. Partner managers have informed their stores.
+
+Exceptions
+None. If a customer has a medical or similar reason why they cannot take five, call Dashiell Croft.
+
+End
+The last day is 31 March 2020. On 1 April the web shop is set back, and the desks accept any number of items. This instruction then has no further effect and should be removed from the wall.

@@ -30,6 +30,12 @@ record that states the voiding in passing. ``"reason": "withheld"`` on a
 documented slot takes its recorded reason away for this set: the slot data calls
 it unexplained and the truth undocumented; the writer is not told.
 
+Harder forms: ``--design`` names a file with ``questions`` (``slot``, ``kind``
+and, for localization over all regions and a calendar year, ``year``),
+``withheld`` slots and, per slot, ``chains`` or ``indirect`` terms, which go
+into the slot data. Only the listed questions are written; ``--data`` then
+checks on the table that each localization answer is the largest deviation.
+
 * ``slot_data.json``: the only slot information the document writer gets. It
   has no ids, magnitudes or localization membership, and does not tell an
   unrecorded event from a "no change" slot.
@@ -188,7 +194,115 @@ def build(
     return specs, truth
 
 
-def read_written(folder: Path, plan: Mapping, void: Mapping | None = None) -> tuple[dict, list[dict]]:
+def design_slot_data(plan: Mapping, design: Mapping) -> list[dict]:
+    """The writer's slot data for a design of chains and indirect documents."""
+    by_ref = refs(plan)
+    named = set(design.get("withheld", [])) | set(design.get("slots", {}))
+    if named - set(by_ref):
+        raise ValueError("the design names a slot the plan does not have")
+    rows = slot_data(plan)
+    for row in rows:
+        ref, slot = row["ref"], by_ref[row["ref"]]
+        if ref in design.get("withheld", []):
+            if slot["type"] != "documented":
+                raise ValueError(f"{ref}: only a documented slot's reason can be withheld")
+            row["class"] = "unexplained"
+            del row["measure"], row["direction"]
+        entry = design.get("slots", {}).get(ref, {})
+        if set(entry) - {"chains", "indirect"}:
+            raise ValueError(f"{ref}: chains or indirect")
+        looks = list(entry.get("chains", []))
+        if "indirect" in entry:
+            looks.append(entry["indirect"])
+        for item in looks:
+            if item.get("real"):
+                if row["class"] != "documented" or item != {"real": True, "final": "in_force"}:
+                    raise ValueError(f"{ref}: the real chain of a documented slot ends in force")
+                continue
+            if item["measure"] != slot["metric"] or item["direction"] not in ("up", "down") \
+                    or (slot["direction"] and item["direction"] != slot["direction"]):
+                raise ValueError(f"{ref}: an arrangement looks like the cause: the question's measure, the data's way")
+            if "group" not in item and item.get("final") != "not_in_force":
+                raise ValueError(f"{ref}: any other chain ends not in force")
+        row.update(entry)
+    return rows
+
+
+FORM_DOCS = ("evidence", "indirect")
+
+
+def build_design(
+    plan: Mapping, design: Mapping, causes: Mapping[str, str] | None = None, roles: list[Mapping] | None = None
+) -> tuple[list[QuestionSpec], list[dict]]:
+    """The listed questions of a design and their truth."""
+    by_ref = refs(plan)
+    slots = {r["ref"]: r for r in design_slot_data(plan, design)}
+    full_specs, full_truth = build(plan)
+    attribution = {t["event_id"]: s for s, t in zip(full_specs, full_truth) if s.kind == "attribution"}
+    loc = sum(s.kind == "localization" for s in full_specs)  # new ids follow the plan's
+    specs, truth = [], []
+    for q in design["questions"]:
+        ref, slot = q["slot"], by_ref[q["slot"]]
+        if q["kind"] == "attribution":
+            spec = attribution[slot["id"]]
+        elif q["kind"] == "localization" and slot["direction"] and str(q["year"]) == slot["month"][:4]:
+            loc += 1
+            spec = _spec(f"dev-loc-{loc:04d}", "localization", slot, None, f"{q['year']}-01", f"{q['year']}-12")
+        else:
+            raise ValueError(f"{ref}: attribution, or localization in the year of a slot with a change")
+        row = {"spec_id": spec.spec_id,
+               "class": "undocumented" if ref in design.get("withheld", []) else CLASS_OF[slot["type"]],
+               "region": slot["region"], "month": slot["month"], "direction": slot["direction"],
+               "event_id": slot["id"]}
+        row["form"] = [k for k in ("chains", "indirect") if k in slots[ref]]
+        if causes is not None:
+            if (ref in causes) != (row["class"] == "documented"):
+                raise ValueError(f"{ref}: causes must be given for exactly the documented slots")
+            if ref in causes:
+                row["cause"] = causes[ref]
+            mine = [r for r in roles if r["slot"] == ref]
+            proof = sorted(r["doc_id"] for r in mine
+                           if r["role"] in FORM_DOCS or (r["role"] == "chain" and r["real"]))
+            row["evidence_docs"] = [{"doc_id": i, "source_file": f"{i}.txt"} for i in proof]
+            row["distractor_docs"] = _documents(roles, ref, DISTRACTOR_ROLES)
+        specs.append(spec)
+        truth.append(row)
+    if len({x.dedup_key() for x in specs}) != len(specs):
+        raise ValueError("two questions are the same")
+    return specs, truth
+
+
+def check_localization(specs: list[QuestionSpec], truth: list[dict], data: Path) -> list[dict]:
+    """Each localization answer is the largest deviation on the table, by the
+    spec's own statistic. Returns the lead over the runner-up."""
+    import pandas as pd
+
+    import measures
+
+    table = pd.read_csv(data)
+    out = []
+    for spec, row in zip(specs, truth):
+        if spec.kind != "localization":
+            continue
+        kept = table[table[spec.measure].notna()]
+        cells = measures.cell_values(
+            kept["region"].to_numpy(), kept["date"].str[:7].to_numpy(), kept[spec.measure].to_numpy(float),
+            spec.aggregation, trim_share=spec.trim_share_each_tail)
+        scope = [c for c in cells if spec.months.start <= c[1] <= spec.months.end
+                 and spec.region in (None, c[0])]
+        found = {c: measures.deviation(cells, c, years=spec.baseline.years, combine=spec.baseline.combine)
+                 for c in scope}
+        first, second = measures.rank(found)[:2]
+        if first != (row["region"], row["month"]) or (found[first] > 0) != (row["direction"] == "up"):
+            raise ValueError(f"{spec.spec_id}: the largest deviation is {first}")
+        out.append({"spec_id": spec.spec_id, "cells": len(found), "first": first, "deviation": found[first],
+                    "second": second, "second_deviation": found[second],
+                    "ratio": measures.lead_ratio(found, first)})
+    return out
+
+
+def read_written(folder: Path, plan: Mapping, void: Mapping | None = None,
+                 slots: list[dict] | None = None) -> tuple[dict, list[dict]]:
     """``(causes, roles)`` of a finished corpus, after checking it again as a whole."""
     documents = eb2_corpus_hash.read_corpus(folder / "corpus", folder / "labels.jsonl")
 
@@ -203,8 +317,8 @@ def read_written(folder: Path, plan: Mapping, void: Mapping | None = None) -> tu
     docs = [{"file": f"{r['doc_id']}.txt", "role": r["role"], "slot": r["slot"],
              "regions": labels[r["doc_id"]]["regions"], "time_window": labels[r["doc_id"]]["time_window"],
              "text": (folder / "corpus" / f"{r['doc_id']}.txt").read_text(encoding="utf-8")}
-            | ({"name": r["name"]} if "name" in r else {}) for r in roles]
-    problems = check_corpus.check(docs, causes, slot_data(plan, void))
+            | {k: r[k] for k in ("name", "step", "real", "terms") if k in r} for r in roles]
+    problems = check_corpus.check(docs, causes, slot_data(plan, void) if slots is None else slots)
     if problems:
         raise ValueError(f"the corpus has {len(problems)} problems: " + "; ".join(problems[:5]))
     return causes, roles
@@ -217,26 +331,39 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--void", type=Path, help="the design of the hard questions")
     ap.add_argument("--hard-only", action="store_true", help="only the questions of the hard slots")
+    ap.add_argument("--design", type=Path, help="chains, indirect documents and yearly localization")
+    ap.add_argument("--data", type=Path, help="with --design: the table the localization answers are checked on")
     args = ap.parse_args(argv)
+    if args.design and (args.void or args.hard_only):
+        ap.error("--design does not go with --void or --hard-only")
+    if args.data and not args.design:
+        ap.error("--data needs --design")
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     if plan["split"] != "dev":
         ap.error("development plans only")
     if args.hard_only and not args.void:
         ap.error("--hard-only needs --void")
     void = json.loads(args.void.read_text(encoding="utf-8")) if args.void else None
+    design = json.loads(args.design.read_text(encoding="utf-8")) if args.design else None
+    writer = design_slot_data(plan, design) if design else slot_data(plan, void)
     causes = roles = None
     if args.written:
         given = args.out / "slot_data.json"
-        if given.exists() and json.loads(given.read_text(encoding="utf-8")) != slot_data(plan, void):
+        if given.exists() and json.loads(given.read_text(encoding="utf-8")) != writer:
             ap.error("the slot data in --out is not this plan's")
-        causes, roles = read_written(args.written, plan, void)
-    specs, truth = build(plan, causes, roles, void, args.hard_only)
+        causes, roles = read_written(args.written, plan, slots=writer)
+    specs, truth = (build_design(plan, design, causes, roles) if design
+                    else build(plan, causes, roles, void, args.hard_only))
+    if args.data:
+        for r in check_localization(specs, truth, args.data):
+            print(f"{r['spec_id']}: {r['first']} {r['deviation']:+.2%}, then {r['second']} "
+                  f"{r['second_deviation']:+.2%}, ratio {r['ratio']:.2f} of {r['cells']} cells")
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "question_specs.jsonl").write_text(
         "".join(s.model_dump_json() + "\n" for s in specs), encoding="utf-8")
     (args.out / "truth.jsonl").write_text(
         "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in truth), encoding="utf-8")
-    (args.out / "slot_data.json").write_text(json.dumps(slot_data(plan, void), indent=1) + "\n", encoding="utf-8")
+    (args.out / "slot_data.json").write_text(json.dumps(writer, indent=1) + "\n", encoding="utf-8")
     print(f"{len(specs)} questions")
     return 0
 

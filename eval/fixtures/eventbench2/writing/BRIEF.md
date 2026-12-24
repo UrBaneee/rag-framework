@@ -127,6 +127,46 @@ documents belong to such a pair. In a `documented` slot, neither document may
 mention or allude to the recorded programme. The arrangement's name appears in
 these two documents only.
 
+## Chains of changes (`chains`)
+
+A slot with `chains` has one entry per arrangement, with `final`: whether the
+arrangement applied in the slot's month (`in_force`) or not (`not_in_force`).
+`real: true` is the slot's recorded programme.
+
+* Each arrangement is told in **three or four documents of different kinds**,
+  each announcing, cancelling, reinstating, moving or confirming it. For the
+  real programme the first one is its `evidence` document, which must be the
+  only evidence: another that confirms it ran would settle the chain.
+* **Only the last in date order settles it.** At least one document in between
+  reads as final on its own. No document sums up the history.
+* Endings must not be guessable from a word: arrangements that end not in force
+  also get reinstated on the way, and the last document of one that ends in
+  force may be worded as a cancellation (of a cancellation).
+* A later document names the arrangement and may point to an earlier decision by
+  its date. It need not repeat the region or month.
+* Every document gives its date first, as `D Month YYYY`, before the slot's
+  month and later than the one before.
+* Manifest: role `chain`, `name`, `step` (2 onwards for the real programme, 1
+  onwards otherwise), `real`; the slot's region; a window from the first day of
+  the month it is dated in to the last day of the latest month it names.
+
+## Internal terms (`indirect`)
+
+A slot with `indirect` gives `group`, `year`, `period`: how the company writes
+its region and month. No ordinary programme document for it.
+
+* `reference` documents (slot `null`) explain the terms: a directory of supply
+  groups that changes over the years and a calendar of trading periods whose
+  numbers do not follow calendar months. Each period is exactly one month.
+* For a `documented` slot, one `indirect` document gives the reason. It says
+  `supply group N`, `trading year YYYY`, `period N`, and names **no region, no
+  month, no town and no calendar date**, nor a person tied to a region.
+* `look_alikes` says how many `look_alike` documents to write: arrangements in
+  the same words that resolve to a region and month that are no slot. Differ in
+  name and in the numbers of the mechanism.
+* Manifest: `name` and `terms` (`group`, `year`, `period` and the `region` and
+  `month` they resolve to). All three roles have `null` regions and window.
+
 ## Every document
 
 * Plain English, ASCII only. 120 to 300 words (background: 100 to 300).

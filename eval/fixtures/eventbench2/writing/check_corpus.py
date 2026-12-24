@@ -24,6 +24,12 @@ document about other matters that states the voiding in one or two sentences.
 ``--withhold s01 ...`` (with ``--base``) leaves out the base corpus's evidence
 documents and causes of those slots, which the slot data then calls unexplained.
 
+A slot row may carry ``chains`` (arrangements told in three or four dated
+documents, of which only the last says whether it applied) or ``indirect`` (the
+documents name a supply group, trading year and period, not a region or month).
+Their roles are ``chain``, ``indirect``, ``look_alike`` and ``reference``.
+``--drop doc_NNNN ...`` (with ``--base``) leaves single base documents out.
+
 ``--base`` adds the drafts to a finished corpus: its documents, ids and causes
 are kept, ``drafts/`` needs no ``causes.json``, the new ids are unused ones, and
 the combined corpus is checked as a whole.
@@ -50,8 +56,13 @@ from pathlib import Path
 REGIONS = ("Central", "East", "North", "South", "West")
 YEARS = range(2017, 2025)
 VOID_ROLES = ("void_notice", "void_record")  # a notice that never took effect, and what says so
-ROLES = ("evidence", "other_matter", "other_time", "other_region", *VOID_ROLES, "background")
-LENGTH = {role: (120, 300) for role in ROLES} | {"background": (100, 300)}
+TERM_ROLES = ("indirect", "look_alike")
+ROLES = ("evidence", "other_matter", "other_time", "other_region", *VOID_ROLES, "chain", *TERM_ROLES,
+         "reference", "background")
+EXTRA_KEYS = {"void_notice": ("name",), "void_record": ("name",), "chain": ("name", "step", "real"),
+              "indirect": ("name", "terms"), "look_alike": ("name", "terms")}
+NO_SLOT = ("background", "reference")
+LENGTH = {role: (120, 300) for role in ROLES} | {role: (100, 300) for role in ("background", "chain", "reference")}
 BACKGROUND = (190, 210)
 BURIED_LENGTH = (250, 300)  # a void record that hides its statement among other matters
 BURIED_AFTER = 0.4  # share of the words that come before the statement, at least
@@ -123,6 +134,118 @@ def _buried_statement(text: str, name: str, needed: list[str]) -> str | None:
     return None
 
 
+def _dated(text: str) -> dt.date | None:
+    """The first full date of a text, "D Month YYYY": the date of the document."""
+    found = re.search(rf"\b(\d{{1,2}}) ({'|'.join(_MONTH_NAMES)}) (\d{{4}})\b", " ".join(text.split()))
+    return dt.date(int(found[3]), _MONTH_NAMES.index(found[2]) + 1, int(found[1])) if found else None
+
+
+def _names(text: str, name: str) -> bool:
+    return " ".join(name.split()).lower() in " ".join(text.split()).lower()
+
+
+def _chain_problem(d: dict, slot: dict) -> str | None:
+    """What is wrong with one link of a chain."""
+    region, month, window = slot["region"], slot["month"], d["time_window"]
+    if d["regions"] != [region] or window is None:
+        return "a chain link is labelled with the slot's region and a time window"
+    start, end = str(window["start"]), str(window["end"])
+    if not (start.endswith("-01") and start[:7] < month and end >= month_window(month)["end"]
+            and end == month_window(end[:7])["end"]):
+        return "a chain link's window runs from the month it is dated in to the last month it names"
+    dated = _dated(d["text"])
+    if dated is None or f"{dated:%Y-%m}" != start[:7]:
+        return "a chain link gives its date first, as D Month YYYY, in the month its window starts"
+    if not _names(d["text"], d["name"]):
+        return f"the text must name the arrangement, {d['name']!r}"
+    if d["step"] == 1 and any(x not in d["text"] for x in (region, _MONTH_NAMES[int(month[5:]) - 1], month[:4])):
+        return "the first link names its region, month and year"
+    return None
+
+
+def _term_problem(d: dict, slot: dict, slot_cells: set) -> str | None:
+    """What is wrong with a document that speaks in internal terms."""
+    terms, text = d["terms"], d["text"]
+    if d["regions"] is not None or d["time_window"] is not None:
+        return "a document in internal terms has null regions and a null time window"
+    if set(terms) != {"group", "year", "period", "region", "month"}:
+        return "terms are group, year, period, region, month"
+    for phrase in (f"supply group {terms['group']}", f"trading year {terms['year']}", f"period {terms['period']}"):
+        if not re.search(rf"(?i)\b{phrase}\b", " ".join(text.split())):
+            return f"the text must say {phrase!r}"
+    if re.search(rf"\b({'|'.join(REGIONS + _MONTH_NAMES)})\b|\d{{4}}-\d\d", text):
+        return "a document in internal terms names no region, no month and no date"
+    if not _names(text, d["name"]):
+        return f"the text must name the arrangement, {d['name']!r}"
+    own = (slot["region"], slot["month"])
+    cell = (terms["region"], terms["month"])
+    wanted = {k: slot["indirect"][k] for k in ("group", "year", "period")}
+    if d["role"] == "indirect":
+        if cell != own or {k: terms[k] for k in wanted} != wanted:
+            return "the indirect document uses the slot's own terms"
+    elif cell in slot_cells or {k: terms[k] for k in wanted} == wanted:
+        return "a look-alike resolves to a region and month that are no slot"
+    return None
+
+
+def _form_counts(docs: list[dict], by_ref: dict) -> list[str]:
+    """Counts, order and names for the chains and the documents in internal terms."""
+    problems = []
+    for ref, s in by_ref.items():
+        own = [d for d in docs if d["slot"] == ref]
+        first = dt.date.fromisoformat(s["month"] + "-01")
+        chains = {}
+        for d in own:
+            if d["role"] == "chain" and isinstance(d.get("name"), str):
+                chains.setdefault(d["name"], []).append(d)
+        planned = s.get("chains", [])
+        real = 0
+        for name, links in sorted(chains.items()):
+            earlier = [d for d in own if d["role"] == "evidence" and _names(d["text"], name)]
+            is_real = bool(earlier)
+            real += is_real
+            if any(d["real"] is not is_real for d in links):
+                problems.append(f"{ref} {name!r}: real says whether an evidence document announces it")
+            links.sort(key=lambda d: d["step"])
+            start = 2 if is_real else 1
+            if [d["step"] for d in links] != list(range(start, start + len(links))) \
+                    or not 3 <= len(links) + is_real <= 4:
+                problems.append(f"{ref} {name!r}: a chain has steps in order, three or four documents in all")
+            # an evidence document may be undated and give only its period
+            dates = [x for x in (_dated(d["text"]) for d in earlier[:1]) if x and x < first]
+            dates += [x for x in (_dated(d["text"]) for d in links) if x]
+            if dates != sorted(set(dates)) or (dates and dates[-1] >= first):
+                problems.append(f"{ref} {name!r}: each link is dated after the one before and before the month")
+        if len(chains) != len(planned) or real != sum(bool(c.get("real")) for c in planned):
+            problems.append(f"{ref}: {len(planned)} chains as the slot data says, found {len(chains)}")
+
+        found = Counter(d["role"] for d in own)
+        plan = s.get("indirect")
+        if plan:
+            want = int(s["class"] == "documented")
+            if found["indirect"] != want or found["look_alike"] != plan["look_alikes"]:
+                problems.append(f"{ref}: {want} indirect and {plan['look_alikes']} look_alike documents")
+            if want and found["evidence"]:
+                problems.append(f"{ref}: the indirect document replaces the evidence documents")
+
+    for d in docs:
+        if d["role"] in ("chain", *TERM_ROLES) and isinstance(d.get("name"), str):
+            others = [o["file"] for o in docs if _names(o["text"], d["name"])
+                      and not (o["slot"] == d["slot"] and (o.get("name") == d["name"] or o["role"] == "evidence"))]
+            if others:
+                problems.append(f"{d['file']}: the name {d['name']!r} is also used by {others[0]}")
+    meanings = {}
+    for d in docs:
+        if d["role"] in TERM_ROLES and isinstance(d.get("terms"), dict):
+            t = d["terms"]
+            meanings.setdefault((t.get("group"), t.get("year"), t.get("period")), set()).add(
+                (t.get("region"), t.get("month")))
+    problems += [f"terms {k}: given two meanings" for k, v in sorted(meanings.items()) if len(v) > 1]
+    if any("indirect" in s for s in by_ref.values()) and sum(d["role"] == "reference" for d in docs) < 2:
+        problems.append("reference: documents that explain the supply groups and the periods")
+    return problems
+
+
 def _void_labels(d: dict, slot: dict, slot_cells: set) -> str | None:
     """What is wrong with the labels or the text of a void document, if anything."""
     void, region, month, text = slot["void"], slot["region"], slot["month"], d["text"]
@@ -185,11 +308,11 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         def bad(message, name=name):
             problems.append(f"{name}: {message}")
 
-        named = {"name"} if role in VOID_ROLES else set()
-        if set(d) != {"file", "role", "slot", "regions", "time_window", "text"} | named:
-            bad("manifest keys are file, role, slot, regions, time_window" + (", name" if named else ""))
+        extra = EXTRA_KEYS.get(role, ())
+        if set(d) != {"file", "role", "slot", "regions", "time_window", "text", *extra}:
+            bad("manifest keys are file, role, slot, regions, time_window" + "".join(f", {k}" for k in extra))
             continue
-        if role not in ROLES or (slot is None) != (role == "background") or (slot and slot not in by_ref):
+        if role not in ROLES or (slot is None) != (role in NO_SLOT) or (slot and slot not in by_ref):
             bad("role or slot is not valid")
             continue
         label_problem = bad_labels(d["regions"], d["time_window"])
@@ -209,7 +332,22 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
             found = re.search(pattern, text)
             if found:
                 bad(f"contains {what}: {found[0]!r}")
-        if role == "background":
+        if role == "reference" and (d["regions"] is not None or d["time_window"] is not None):
+            bad("a reference document has null regions and a null time window")
+        if role in NO_SLOT:
+            continue
+        if role == "chain" or role in TERM_ROLES:
+            s = by_ref[slot]
+            if role == "chain" and "chains" not in s:
+                bad(f"{slot} has no chain in the slot data")
+            elif role in TERM_ROLES and "indirect" not in s:
+                bad(f"{slot} has no indirect entry in the slot data")
+            elif not isinstance(d["name"], str) or not d["name"].strip():
+                bad("name is the arrangement's name")
+            else:
+                found = _chain_problem(d, s) if role == "chain" else _term_problem(d, s, slot_cells)
+                if found:
+                    bad(found)
             continue
         s, regions, window = by_ref[slot], d["regions"], d["time_window"]
         if role in VOID_ROLES:
@@ -245,7 +383,7 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
     count = Counter((d["slot"], d["role"]) for d in usable if d["slot"])
     for ref, s in by_ref.items():
         evidence, matter = count[ref, "evidence"], count[ref, "other_matter"]
-        if ref in documented and not 1 <= evidence <= 3:
+        if ref in documented and "indirect" not in s and not 1 <= evidence <= 3:
             problems.append(f"{ref}: a documented slot has 1-3 evidence documents")
         if matter < 1 or not 2 <= evidence + matter <= 4:
             problems.append(f"{ref}: 2-4 documents on its own region and month, at least one other_matter")
@@ -270,6 +408,7 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
             if others:
                 problems.append(f"{ref}: the name {name!r} is also used by {others[0]}")
 
+    problems += _form_counts(usable, by_ref)
     background = [d for d in usable if d["role"] == "background"]
     if not BACKGROUND[0] <= len(background) <= BACKGROUND[1]:
         problems.append(f"background: {BACKGROUND[0]}-{BACKGROUND[1]} documents, found {len(background)}")
@@ -374,7 +513,7 @@ def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset())
                        "content_sha256": hashlib.sha256(data).hexdigest(),
                        "regions": d["regions"], "time_window": d["time_window"]})
         roles.append({"doc_id": doc_id, "role": d["role"], "slot": d["slot"]}
-                     | ({"name": d["name"]} if d["role"] in VOID_ROLES else {}))
+                     | {k: d[k] for k in EXTRA_KEYS.get(d["role"], ())})
     for name, rows in (("labels.jsonl", labels), ("roles.jsonl", roles)):
         (out / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="ascii")
 
@@ -386,10 +525,11 @@ def main(argv=None) -> int:
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--base", type=Path, help="a finished corpus to add the drafts to")
     ap.add_argument("--withhold", nargs="+", default=[], help="slots whose base evidence is left out")
+    ap.add_argument("--drop", nargs="+", default=[], help="base documents to leave out, by id")
     ap.add_argument("--id-seed", type=int, help="for tests; otherwise drawn from the system")
     args = ap.parse_args(argv)
-    if args.withhold and not args.base:
-        ap.error("--withhold needs --base")
+    if (args.withhold or args.drop) and not args.base:
+        ap.error("--withhold and --drop need --base")
     if args.out.exists():
         ap.error("--out exists; remove it first")
     slots = json.loads(args.slots.read_text(encoding="utf-8"))
@@ -399,6 +539,11 @@ def main(argv=None) -> int:
     taken = {d["doc_id"] for d in base}
     if args.withhold:
         base, causes = withhold(base, causes, args.withhold)
+    if args.drop:
+        missing = set(args.drop) - {d["doc_id"] for d in base}
+        if missing:
+            ap.error(f"--drop: not in the base corpus: {sorted(missing)}")
+        base = [d for d in base if d["doc_id"] not in args.drop]
     problems = []
     listed = [r.get("file") for r in rows]
     on_disk = {p.name for p in args.drafts.glob("*.txt")}

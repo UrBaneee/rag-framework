@@ -1,0 +1,11 @@
+Policy update: how orders are made up
+Sycamore Trays
+For customers of supply group 3, period 4 of trading year 2022
+
+In normal times pickers open a tray, take out as many items as the customer asked for and leave the rest on the shelf. For this one period the open shelves are closed for repairs to the floor, and only the sealed trays in the back store can be reached. Each holds twelve items.
+
+Orders are therefore made up of full trays only: twelve, twenty-four, and so on. A request for a few loose items is written up as a full tray. The customer pays for all twelve at the regular price of each item.
+
+The rule holds for every product and channel. Loose picking returns when the period ends.
+
+Group Logistics

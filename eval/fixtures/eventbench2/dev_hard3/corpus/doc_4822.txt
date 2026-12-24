@@ -1,0 +1,19 @@
+Group Finance
+Trading calendar for trading years 2017 to 2020
+
+A trading year is named after the calendar year in which it ENDS. It begins on 1 November and ends on 31 October. Trading year 2018, for example, begins on 1 November 2017. Each trading period is exactly one calendar month, numbered from the start of the trading year:
+
+period 1: November
+period 2: December
+period 3: January
+period 4: February
+period 5: March
+period 6: April
+period 7: May
+period 8: June
+period 9: July
+period 10: August
+period 11: September
+period 12: October
+
+Periods 1 and 2 therefore fall in the calendar year before the one that names the trading year. Ledgers, stock counts and most internal instructions use these numbers. Please do not convert them in your heads when writing to customers; look them up.

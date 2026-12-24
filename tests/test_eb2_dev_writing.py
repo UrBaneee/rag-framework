@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import random
+import re
 import sys
 from collections import Counter
 from pathlib import Path
@@ -490,3 +491,145 @@ def test_the_committed_buried_corpus_withholds_two_reasons_and_hides_its_records
     classes = Counter(r["class"] for r in truth)
     assert classes == {"undocumented": 4, "documented": 2}
     assert all(("cause" in r) == bool(r["evidence_docs"]) == (r["class"] == "documented") for r in truth)
+
+
+# -- chains of changes, internal terms, yearly localization -------------------
+
+_H3 = _EB2 / "dev_hard3"
+
+
+def _hard3():
+    docs, causes = cc.read_base(_H3)
+    docs = [{k: v for k, v in d.items() if k != "doc_id"} for d in docs]
+    return docs, causes, json.loads((_H3 / "slot_data.json").read_text(encoding="utf-8"))
+
+
+def _rows(name):
+    return [json.loads(x) for x in (_H3 / name).read_text(encoding="utf-8").splitlines()]
+
+
+def test_the_committed_chain_and_term_corpus_passes_and_matches_its_truth():
+    dq.eb2_corpus_hash.read_corpus(_H3 / "corpus", _H3 / "labels.jsonl")
+    validate_corpus_labels(_rows("labels.jsonl"))
+    docs, causes, slots = _hard3()
+    assert len(docs) == 311 and cc.check(docs, causes, slots) == []
+    base, base_causes = cc.read_base(_EB2 / "dev")
+    dropped = {"doc_0168", "doc_1080", "doc_1785", "doc_1918", "doc_2410", "doc_5630", "doc_5994"}
+    kept, _ = cc.withhold(base, base_causes, ["s01", "s12"])
+    whole = {d["doc_id"]: d["text"] for d in cc.read_base(_H3)[0]}
+    assert {d["doc_id"]: d["text"] for d in kept if d["doc_id"] not in dropped}.items() <= whole.items()
+    assert not {d["doc_id"] for d in base if d not in kept} & set(whole) and not dropped & set(whole)
+    assert set(causes) == set(base_causes) - {"s01"} - {"s12"}
+    for d in docs:  # indirect and reference documents carry no region and no window
+        if d["role"] in ("indirect", "look_alike", "reference"):
+            assert d["regions"] is None and d["time_window"] is None
+
+    specs, truth = _rows("question_specs.jsonl"), _rows("truth.jsonl")
+    assert len(truth) == 12 and sum(s["kind"] == "localization" for s in specs) == 5
+    assert all(s["region"] is None for s in specs if s["kind"] == "localization")
+    solutions = _rows("solutions.jsonl")
+    assert [s["spec_id"] for s in solutions] == [t["spec_id"] for t in truth]
+    for s, t in zip(solutions, truth):
+        path = {p["doc_id"] for p in s["path"]}
+        assert path <= set(whole) and {d["doc_id"] for d in t["evidence_docs"]} <= path
+        assert not {p["doc_id"] for p in s["ruled_out"]} & path
+
+
+def test_every_internal_term_translates_through_the_reference_documents():
+    docs = _hard3()[0]
+    months = cc._MONTH_NAMES
+    directories, calendars = [], []
+    for d in docs:
+        if d["role"] != "reference":
+            continue
+        groups = dict(re.findall(r"supply group (\d): .*?, (\w+) region", d["text"]))
+        if groups:
+            since = int(re.search(r"In force from 1 January (\d{4})", d["text"])[1])
+            directories.append((since, groups))
+        else:
+            first = 11 if "ENDS" in d["text"] else 4
+            table = {int(n): months.index(m) + 1 for n, m in re.findall(r"period (\d+): (\w+)", d["text"])}
+            assert table == {i: (first + i - 2) % 12 + 1 for i in range(1, 13)}
+            calendars.append((first, table))
+    for d in docs:
+        if d["role"] not in cc.TERM_ROLES:
+            continue
+        t = d["terms"]
+        first, table = next(c for c in calendars if c[0] == (11 if t["year"] <= 2020 else 4))
+        month = table[t["period"]]
+        year = t["year"] - (month >= first) if first == 11 else t["year"] + (month < first)
+        groups = max(x for x in directories if x[0] <= year)[1]
+        assert (groups[str(t["group"])], f"{year}-{month:02d}") == (t["region"], t["month"]), d["file"]
+
+
+@pytest.mark.parametrize("damage,expected", [
+    ("missing_link", "three or four documents"), ("order", "dated after the one before"),
+    ("undated", "gives its date first"), ("real", "real says whether"), ("unnamed", "must name the arrangement"),
+    ("indirect_region", "names no region"), ("indirect_label", "null regions"), ("term_missing", "must say"),
+    ("look_slot", "are no slot"), ("look_count", "look_alike documents"), ("no_reference", "explain the supply"),
+    ("evidence_back", "replaces the evidence"),
+])
+def test_chain_and_term_violations(damage, expected):
+    docs, causes, slots = _hard3()
+    link = next(d for d in docs if d["role"] == "chain" and d["step"] == 2 and not d["real"])
+    indirect = next(d for d in docs if d["role"] == "indirect")
+    if damage == "missing_link":
+        docs = [d for d in docs if not (d.get("name") == link["name"] and d.get("step") in (3, 4))]
+    elif damage == "order":
+        later = next(d for d in docs if d.get("name") == link["name"] and d.get("step") == 3)
+        link["step"], later["step"] = 3, 2
+    elif damage == "undated":
+        link["text"] = re.sub(r"\b\d{1,2} (%s) \d{4}\b" % "|".join(cc._MONTH_NAMES), "today", link["text"])
+    elif damage == "real":
+        link["real"] = True
+    elif damage == "unnamed":
+        link["text"] = link["text"].replace(link["name"], "the arrangement")
+    elif damage == "indirect_region":
+        indirect["text"] += " North."
+    elif damage == "indirect_label":
+        indirect["regions"] = ["North"]
+    elif damage == "term_missing":
+        indirect["text"] = indirect["text"].replace("trading year", "year")
+    elif damage == "look_slot":
+        look = next(d for d in docs if d["role"] == "look_alike" and d["slot"] == indirect["slot"])
+        slot = next(s for s in slots if s["ref"] == indirect["slot"])
+        look["terms"] = {**look["terms"], "region": slot["region"], "month": slot["month"]}
+    elif damage == "look_count":
+        docs.remove(next(d for d in docs if d["role"] == "look_alike"))
+    elif damage == "no_reference":
+        docs = [d for d in docs if d["role"] != "reference"]
+    else:
+        docs.append({**next(d for d in docs if d["role"] == "other_matter" and d["slot"] == indirect["slot"]),
+                     "role": "evidence", "file": "more.txt"})
+    assert any(expected in p for p in cc.check(docs, causes, slots))
+
+
+def test_a_design_is_validated_and_localization_is_checked_on_the_table(plan, tmp_path):
+    by_ref = dq.refs(plan)
+    ref, slot = next((r, s) for r, s in by_ref.items() if s["type"] == "documented")
+    year = int(slot["month"][:4])
+    design = {"questions": [{"slot": ref, "kind": "localization", "year": year}]}
+    specs, truth = dq.build_design(plan, design)
+    assert specs[0].region is None and (specs[0].months.start, specs[0].months.end) == (f"{year}-01", f"{year}-12")
+    assert specs[0].spec_id not in {s.spec_id for s in dq.build(plan)[0]}
+    with pytest.raises(ValueError):
+        dq.build_design(plan, {"questions": [{"slot": ref, "kind": "localization", "year": year - 1}]})
+    for slots in ({ref: {"other": 1}}, {ref: {"chains": [{"real": True, "final": "not_in_force"}]}},
+                  {ref: {"chains": [{"measure": slot["metric"], "direction": slot["direction"],
+                                     "final": "in_force"}]}}):
+        with pytest.raises(ValueError):
+            dq.design_slot_data(plan, {**design, "slots": slots})
+
+    step = 1.2 if slot["direction"] == "up" else 0.8
+    lines = ["date,region,revenue,units"]
+    for region in cc.REGIONS:
+        for y in cc.YEARS:
+            for m in range(1, 13):
+                value = 100.0 * (step if (region, f"{y}-{m:02d}") == (slot["region"], slot["month"]) else 1)
+                lines.append(f"{y}-{m:02d}-01,{region},{value},{value}")
+    data = tmp_path / "sales.csv"
+    data.write_text("\n".join(lines) + "\n")
+    assert dq.check_localization(specs, truth, data)[0]["first"] == (slot["region"], slot["month"])
+    with pytest.raises(ValueError, match="largest deviation"):
+        dq.check_localization(specs, [{**truth[0], "month": f"{year}-01" if slot["month"][5:] != "01" else f"{year}-02"}],
+                              data)

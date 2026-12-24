@@ -1,0 +1,24 @@
+Order rule sheet
+Name: Rowan Case
+Who: customers of supply group 3
+When: period 10 of trading year 2023, and no other
+
+Rule
+Every order contains at least eight items.
+
+Why
+The depot's case sealer is being replaced, and the loan machine seals only the deep case. A deep case with fewer than eight items crushes when it is stacked.
+
+Coverage
+All products, all channels, standing orders included. Items may be mixed.
+
+Price
+The ordinary price of each item. There is no discount for the larger quantity and no charge for the case.
+
+Desks
+Help customers to make up the eight. Do not split or join orders to get round the rule.
+
+End
+The depot's own sealer is expected back when the period closes, and the rule lapses with it.
+
+Group Product Supply

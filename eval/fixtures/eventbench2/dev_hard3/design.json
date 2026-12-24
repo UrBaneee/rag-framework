@@ -1,0 +1,169 @@
+{
+ "questions": [
+  {
+   "slot": "s15",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s07",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s04",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s13",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s11",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s14",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s12",
+   "kind": "attribution"
+  },
+  {
+   "slot": "s01",
+   "kind": "localization",
+   "year": 2017
+  },
+  {
+   "slot": "s03",
+   "kind": "localization",
+   "year": 2018
+  },
+  {
+   "slot": "s04",
+   "kind": "localization",
+   "year": 2019
+  },
+  {
+   "slot": "s09",
+   "kind": "localization",
+   "year": 2022
+  },
+  {
+   "slot": "s14",
+   "kind": "localization",
+   "year": 2024
+  }
+ ],
+ "withheld": [
+  "s01",
+  "s12"
+ ],
+ "slots": {
+  "s01": {
+   "chains": [
+    {
+     "measure": "revenue",
+     "direction": "down",
+     "final": "not_in_force"
+    }
+   ]
+  },
+  "s03": {
+   "indirect": {
+    "group": 3,
+    "year": 2018,
+    "period": 10,
+    "measure": "revenue",
+    "direction": "down",
+    "look_alikes": 2
+   }
+  },
+  "s04": {
+   "chains": [
+    {
+     "real": true,
+     "final": "in_force"
+    },
+    {
+     "measure": "revenue",
+     "direction": "up",
+     "final": "not_in_force"
+    }
+   ]
+  },
+  "s07": {
+   "chains": [
+    {
+     "measure": "revenue",
+     "direction": "up",
+     "final": "not_in_force"
+    }
+   ]
+  },
+  "s09": {
+   "chains": [
+    {
+     "real": true,
+     "final": "in_force"
+    },
+    {
+     "measure": "revenue",
+     "direction": "down",
+     "final": "not_in_force"
+    }
+   ]
+  },
+  "s11": {
+   "indirect": {
+    "group": 3,
+    "year": 2022,
+    "period": 10,
+    "measure": "revenue",
+    "direction": "up",
+    "look_alikes": 2
+   }
+  },
+  "s12": {
+   "indirect": {
+    "group": 3,
+    "year": 2023,
+    "period": 4,
+    "measure": "revenue",
+    "direction": "up",
+    "look_alikes": 2
+   }
+  },
+  "s13": {
+   "chains": [
+    {
+     "real": true,
+     "final": "in_force"
+    },
+    {
+     "measure": "units",
+     "direction": "down",
+     "final": "not_in_force"
+    }
+   ]
+  },
+  "s14": {
+   "indirect": {
+    "group": 4,
+    "year": 2024,
+    "period": 6,
+    "measure": "units",
+    "direction": "up",
+    "look_alikes": 2
+   }
+  },
+  "s15": {
+   "chains": [
+    {
+     "measure": "revenue",
+     "direction": "down",
+     "final": "not_in_force"
+    }
+   ]
+  }
+ }
+}

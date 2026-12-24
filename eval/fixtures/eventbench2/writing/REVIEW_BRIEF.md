@@ -47,6 +47,17 @@ which region or regions and which period, including open-ended or company-wide
 ones, and compare that with every cell. Such a document about a region and month
 that is **not** in the list is expected and is not a finding.
 
+Cells with `chains`: an arrangement is told in several dated documents and only
+the last in date order says whether it applied. Put them in order. Report it if
+two readings are possible, if a single document other than the last settles it,
+or if the outcome differs from `final`. Arrangements ending `not_in_force` are
+not findings.
+
+Cells with `indirect`: documents name a supply group, trading year and period;
+other documents translate them. Translate every such document yourself. The one
+for the cell (`group`, `year`, `period`) must fit it exactly; the others must
+fall on other cells. Report any second reading.
+
 For every cell with `void`, check that both documents exist: an announcement that
 reads as in force, with no sign that it was later voided, and a document of
 another kind, dated before the first day, that names the arrangement, region and
@@ -77,6 +88,8 @@ One JSON object per line in `findings.jsonl`:
 | `states_outcome` | it says what happened to sales, revenue or units sold |
 | `void_missing` | a cell with `void` lacks the announcement or the document that voids it; `file` is `null` or the one found |
 | `void_unclear` | the pair leaves doubt that the arrangement did not apply, or does not fit its `void` entry |
+| `chain_unclear` | the order or the outcome of a chain can be read two ways, or does not match `final` |
+| `terms_unclear` | internal terms cannot be translated in exactly one way, or a document gives away its region or month |
 | `reveals_setup` | wording that shows which documents are planted, or what the right answer is |
 
 When in doubt, report it and say why. Finish by telling the user how many

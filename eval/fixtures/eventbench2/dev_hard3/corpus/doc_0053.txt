@@ -1,0 +1,12 @@
+Circular to order desks
+Finch Sixes
+
+Customers of supply group 4 order in multiples of six during period 10 of trading year 2022. A request between two multiples is rounded up to the next one.
+
+A packing machine is on trial at the depot. Its grab closes on six items, and with the hand benches cleared away to make room for it there is no other way of packing for the length of the trial.
+
+The rule covers all products and all channels, and different products may be combined. The price of an item is the usual one; the customer pays for the rounded quantity. Nothing is given free.
+
+The trial and the rule stop together at the end of the period.
+
+Group Logistics

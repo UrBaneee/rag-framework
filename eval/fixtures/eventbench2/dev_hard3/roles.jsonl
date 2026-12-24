@@ -1,0 +1,311 @@
+{"doc_id": "doc_0002", "role": "other_time", "slot": "s12"}
+{"doc_id": "doc_0014", "role": "chain", "slot": "s01", "name": "Badger Ration", "step": 3, "real": false}
+{"doc_id": "doc_0032", "role": "background", "slot": null}
+{"doc_id": "doc_0053", "role": "look_alike", "slot": "s11", "name": "Finch Sixes", "terms": {"group": 4, "year": 2022, "period": 10, "region": "North", "month": "2023-01"}}
+{"doc_id": "doc_0071", "role": "other_matter", "slot": "s08"}
+{"doc_id": "doc_0093", "role": "background", "slot": null}
+{"doc_id": "doc_0114", "role": "background", "slot": null}
+{"doc_id": "doc_0120", "role": "background", "slot": null}
+{"doc_id": "doc_0129", "role": "background", "slot": null}
+{"doc_id": "doc_0163", "role": "evidence", "slot": "s04"}
+{"doc_id": "doc_0206", "role": "background", "slot": null}
+{"doc_id": "doc_0214", "role": "chain", "slot": "s09", "name": "Dormouse Share", "step": 1, "real": false}
+{"doc_id": "doc_0219", "role": "background", "slot": null}
+{"doc_id": "doc_0224", "role": "background", "slot": null}
+{"doc_id": "doc_0291", "role": "other_time", "slot": "s14"}
+{"doc_id": "doc_0294", "role": "other_region", "slot": "s12"}
+{"doc_id": "doc_0380", "role": "background", "slot": null}
+{"doc_id": "doc_0420", "role": "other_region", "slot": "s06"}
+{"doc_id": "doc_0440", "role": "background", "slot": null}
+{"doc_id": "doc_0492", "role": "background", "slot": null}
+{"doc_id": "doc_0519", "role": "background", "slot": null}
+{"doc_id": "doc_0549", "role": "other_region", "slot": "s05"}
+{"doc_id": "doc_0576", "role": "background", "slot": null}
+{"doc_id": "doc_0607", "role": "background", "slot": null}
+{"doc_id": "doc_0616", "role": "other_matter", "slot": "s05"}
+{"doc_id": "doc_0642", "role": "other_matter", "slot": "s07"}
+{"doc_id": "doc_0661", "role": "background", "slot": null}
+{"doc_id": "doc_0667", "role": "background", "slot": null}
+{"doc_id": "doc_0697", "role": "background", "slot": null}
+{"doc_id": "doc_0717", "role": "background", "slot": null}
+{"doc_id": "doc_0720", "role": "background", "slot": null}
+{"doc_id": "doc_0847", "role": "other_matter", "slot": "s13"}
+{"doc_id": "doc_0872", "role": "background", "slot": null}
+{"doc_id": "doc_0908", "role": "look_alike", "slot": "s14", "name": "Alder Extra", "terms": {"group": 4, "year": 2024, "period": 9, "region": "North", "month": "2024-12"}}
+{"doc_id": "doc_0920", "role": "background", "slot": null}
+{"doc_id": "doc_0935", "role": "background", "slot": null}
+{"doc_id": "doc_1099", "role": "other_time", "slot": "s11"}
+{"doc_id": "doc_1182", "role": "indirect", "slot": "s14", "name": "Silver Pine Extra", "terms": {"group": 4, "year": 2024, "period": 6, "region": "North", "month": "2024-09"}}
+{"doc_id": "doc_1227", "role": "background", "slot": null}
+{"doc_id": "doc_1233", "role": "background", "slot": null}
+{"doc_id": "doc_1330", "role": "background", "slot": null}
+{"doc_id": "doc_1338", "role": "chain", "slot": "s07", "name": "Curlew Minimum", "step": 3, "real": false}
+{"doc_id": "doc_1425", "role": "background", "slot": null}
+{"doc_id": "doc_1443", "role": "other_matter", "slot": "s14"}
+{"doc_id": "doc_1449", "role": "other_matter", "slot": "s08"}
+{"doc_id": "doc_1513", "role": "chain", "slot": "s15", "name": "Marten Limit", "step": 2, "real": false}
+{"doc_id": "doc_1515", "role": "other_matter", "slot": "s03"}
+{"doc_id": "doc_1530", "role": "chain", "slot": "s04", "name": "Otter Twofold", "step": 1, "real": false}
+{"doc_id": "doc_1681", "role": "background", "slot": null}
+{"doc_id": "doc_1698", "role": "background", "slot": null}
+{"doc_id": "doc_1831", "role": "other_matter", "slot": "s15"}
+{"doc_id": "doc_1903", "role": "background", "slot": null}
+{"doc_id": "doc_1955", "role": "other_matter", "slot": "s11"}
+{"doc_id": "doc_1999", "role": "background", "slot": null}
+{"doc_id": "doc_2013", "role": "background", "slot": null}
+{"doc_id": "doc_2045", "role": "background", "slot": null}
+{"doc_id": "doc_2082", "role": "background", "slot": null}
+{"doc_id": "doc_2119", "role": "other_time", "slot": "s06"}
+{"doc_id": "doc_2124", "role": "background", "slot": null}
+{"doc_id": "doc_2186", "role": "background", "slot": null}
+{"doc_id": "doc_2195", "role": "background", "slot": null}
+{"doc_id": "doc_2271", "role": "other_matter", "slot": "s02"}
+{"doc_id": "doc_2315", "role": "other_time", "slot": "s05"}
+{"doc_id": "doc_2364", "role": "other_matter", "slot": "s05"}
+{"doc_id": "doc_2417", "role": "other_time", "slot": "s13"}
+{"doc_id": "doc_2477", "role": "background", "slot": null}
+{"doc_id": "doc_2481", "role": "background", "slot": null}
+{"doc_id": "doc_2483", "role": "background", "slot": null}
+{"doc_id": "doc_2515", "role": "other_matter", "slot": "s06"}
+{"doc_id": "doc_2565", "role": "background", "slot": null}
+{"doc_id": "doc_2577", "role": "background", "slot": null}
+{"doc_id": "doc_2585", "role": "background", "slot": null}
+{"doc_id": "doc_2602", "role": "background", "slot": null}
+{"doc_id": "doc_2702", "role": "background", "slot": null}
+{"doc_id": "doc_2718", "role": "background", "slot": null}
+{"doc_id": "doc_2752", "role": "background", "slot": null}
+{"doc_id": "doc_2775", "role": "background", "slot": null}
+{"doc_id": "doc_2779", "role": "background", "slot": null}
+{"doc_id": "doc_2845", "role": "chain", "slot": "s07", "name": "Curlew Minimum", "step": 2, "real": false}
+{"doc_id": "doc_2869", "role": "chain", "slot": "s15", "name": "Marten Limit", "step": 4, "real": false}
+{"doc_id": "doc_2993", "role": "background", "slot": null}
+{"doc_id": "doc_3000", "role": "indirect", "slot": "s11", "name": "Tessera Multiples", "terms": {"group": 3, "year": 2022, "period": 10, "region": "East", "month": "2023-01"}}
+{"doc_id": "doc_3050", "role": "background", "slot": null}
+{"doc_id": "doc_3068", "role": "background", "slot": null}
+{"doc_id": "doc_3071", "role": "background", "slot": null}
+{"doc_id": "doc_3099", "role": "chain", "slot": "s09", "name": "Dormouse Share", "step": 3, "real": false}
+{"doc_id": "doc_3153", "role": "other_time", "slot": "s09"}
+{"doc_id": "doc_3156", "role": "background", "slot": null}
+{"doc_id": "doc_3174", "role": "other_matter", "slot": "s09"}
+{"doc_id": "doc_3211", "role": "background", "slot": null}
+{"doc_id": "doc_3252", "role": "chain", "slot": "s09", "name": "Thimble Case programme", "step": 2, "real": true}
+{"doc_id": "doc_3260", "role": "other_matter", "slot": "s02"}
+{"doc_id": "doc_3302", "role": "chain", "slot": "s13", "name": "Pared Set Notice", "step": 2, "real": true}
+{"doc_id": "doc_3398", "role": "chain", "slot": "s13", "name": "Pared Set Notice", "step": 3, "real": true}
+{"doc_id": "doc_3424", "role": "background", "slot": null}
+{"doc_id": "doc_3461", "role": "other_matter", "slot": "s04"}
+{"doc_id": "doc_3469", "role": "background", "slot": null}
+{"doc_id": "doc_3474", "role": "background", "slot": null}
+{"doc_id": "doc_3476", "role": "background", "slot": null}
+{"doc_id": "doc_3540", "role": "background", "slot": null}
+{"doc_id": "doc_3572", "role": "background", "slot": null}
+{"doc_id": "doc_3585", "role": "other_region", "slot": "s07"}
+{"doc_id": "doc_3630", "role": "background", "slot": null}
+{"doc_id": "doc_3649", "role": "background", "slot": null}
+{"doc_id": "doc_3655", "role": "background", "slot": null}
+{"doc_id": "doc_3660", "role": "other_region", "slot": "s11"}
+{"doc_id": "doc_3664", "role": "other_matter", "slot": "s06"}
+{"doc_id": "doc_3684", "role": "background", "slot": null}
+{"doc_id": "doc_3758", "role": "other_region", "slot": "s14"}
+{"doc_id": "doc_3790", "role": "other_matter", "slot": "s10"}
+{"doc_id": "doc_3817", "role": "background", "slot": null}
+{"doc_id": "doc_3849", "role": "background", "slot": null}
+{"doc_id": "doc_3861", "role": "background", "slot": null}
+{"doc_id": "doc_3863", "role": "background", "slot": null}
+{"doc_id": "doc_3892", "role": "background", "slot": null}
+{"doc_id": "doc_3900", "role": "background", "slot": null}
+{"doc_id": "doc_3930", "role": "other_matter", "slot": "s01"}
+{"doc_id": "doc_3946", "role": "background", "slot": null}
+{"doc_id": "doc_3988", "role": "background", "slot": null}
+{"doc_id": "doc_3998", "role": "background", "slot": null}
+{"doc_id": "doc_4001", "role": "other_region", "slot": "s10"}
+{"doc_id": "doc_4080", "role": "chain", "slot": "s04", "name": "Otter Twofold", "step": 2, "real": false}
+{"doc_id": "doc_4083", "role": "reference", "slot": null}
+{"doc_id": "doc_4190", "role": "other_region", "slot": "s01"}
+{"doc_id": "doc_4207", "role": "background", "slot": null}
+{"doc_id": "doc_4248", "role": "other_time", "slot": "s01"}
+{"doc_id": "doc_4289", "role": "chain", "slot": "s01", "name": "Badger Ration", "step": 2, "real": false}
+{"doc_id": "doc_4335", "role": "background", "slot": null}
+{"doc_id": "doc_4355", "role": "chain", "slot": "s15", "name": "Marten Limit", "step": 3, "real": false}
+{"doc_id": "doc_4365", "role": "background", "slot": null}
+{"doc_id": "doc_4366", "role": "other_region", "slot": "s09"}
+{"doc_id": "doc_4367", "role": "background", "slot": null}
+{"doc_id": "doc_4407", "role": "background", "slot": null}
+{"doc_id": "doc_4425", "role": "background", "slot": null}
+{"doc_id": "doc_4572", "role": "background", "slot": null}
+{"doc_id": "doc_4619", "role": "chain", "slot": "s13", "name": "Lapwing Short Pack", "step": 1, "real": false}
+{"doc_id": "doc_4699", "role": "other_matter", "slot": "s14"}
+{"doc_id": "doc_4712", "role": "background", "slot": null}
+{"doc_id": "doc_4716", "role": "background", "slot": null}
+{"doc_id": "doc_4721", "role": "background", "slot": null}
+{"doc_id": "doc_4749", "role": "background", "slot": null}
+{"doc_id": "doc_4789", "role": "background", "slot": null}
+{"doc_id": "doc_4805", "role": "background", "slot": null}
+{"doc_id": "doc_4822", "role": "reference", "slot": null}
+{"doc_id": "doc_4852", "role": "other_matter", "slot": "s12"}
+{"doc_id": "doc_4973", "role": "look_alike", "slot": "s03", "name": "Siskin Share", "terms": {"group": 4, "year": 2018, "period": 10, "region": "South", "month": "2018-08"}}
+{"doc_id": "doc_5063", "role": "background", "slot": null}
+{"doc_id": "doc_5091", "role": "background", "slot": null}
+{"doc_id": "doc_5131", "role": "background", "slot": null}
+{"doc_id": "doc_5150", "role": "other_time", "slot": "s02"}
+{"doc_id": "doc_5158", "role": "background", "slot": null}
+{"doc_id": "doc_5164", "role": "chain", "slot": "s07", "name": "Curlew Minimum", "step": 1, "real": false}
+{"doc_id": "doc_5174", "role": "background", "slot": null}
+{"doc_id": "doc_5186", "role": "background", "slot": null}
+{"doc_id": "doc_5193", "role": "background", "slot": null}
+{"doc_id": "doc_5215", "role": "background", "slot": null}
+{"doc_id": "doc_5216", "role": "other_matter", "slot": "s12"}
+{"doc_id": "doc_5225", "role": "background", "slot": null}
+{"doc_id": "doc_5228", "role": "look_alike", "slot": "s12", "name": "Maple Fives", "terms": {"group": 2, "year": 2023, "period": 4, "region": "South", "month": "2023-07"}}
+{"doc_id": "doc_5229", "role": "other_time", "slot": "s10"}
+{"doc_id": "doc_5327", "role": "background", "slot": null}
+{"doc_id": "doc_5328", "role": "background", "slot": null}
+{"doc_id": "doc_5335", "role": "background", "slot": null}
+{"doc_id": "doc_5343", "role": "background", "slot": null}
+{"doc_id": "doc_5347", "role": "background", "slot": null}
+{"doc_id": "doc_5399", "role": "background", "slot": null}
+{"doc_id": "doc_5401", "role": "background", "slot": null}
+{"doc_id": "doc_5419", "role": "other_time", "slot": "s04"}
+{"doc_id": "doc_5449", "role": "background", "slot": null}
+{"doc_id": "doc_5493", "role": "other_matter", "slot": "s08"}
+{"doc_id": "doc_5528", "role": "background", "slot": null}
+{"doc_id": "doc_5540", "role": "evidence", "slot": "s09"}
+{"doc_id": "doc_5566", "role": "look_alike", "slot": "s14", "name": "Hornbeam Large Pack", "terms": {"group": 3, "year": 2024, "period": 6, "region": "East", "month": "2024-09"}}
+{"doc_id": "doc_5595", "role": "background", "slot": null}
+{"doc_id": "doc_5612", "role": "background", "slot": null}
+{"doc_id": "doc_5656", "role": "background", "slot": null}
+{"doc_id": "doc_5806", "role": "chain", "slot": "s13", "name": "Lapwing Short Pack", "step": 3, "real": false}
+{"doc_id": "doc_5861", "role": "other_region", "slot": "s08"}
+{"doc_id": "doc_5880", "role": "chain", "slot": "s07", "name": "Curlew Minimum", "step": 4, "real": false}
+{"doc_id": "doc_5931", "role": "background", "slot": null}
+{"doc_id": "doc_5937", "role": "other_matter", "slot": "s15"}
+{"doc_id": "doc_5988", "role": "background", "slot": null}
+{"doc_id": "doc_5991", "role": "background", "slot": null}
+{"doc_id": "doc_6076", "role": "other_matter", "slot": "s01"}
+{"doc_id": "doc_6105", "role": "background", "slot": null}
+{"doc_id": "doc_6130", "role": "background", "slot": null}
+{"doc_id": "doc_6157", "role": "background", "slot": null}
+{"doc_id": "doc_6173", "role": "background", "slot": null}
+{"doc_id": "doc_6246", "role": "background", "slot": null}
+{"doc_id": "doc_6314", "role": "background", "slot": null}
+{"doc_id": "doc_6315", "role": "background", "slot": null}
+{"doc_id": "doc_6374", "role": "background", "slot": null}
+{"doc_id": "doc_6377", "role": "background", "slot": null}
+{"doc_id": "doc_6390", "role": "background", "slot": null}
+{"doc_id": "doc_6441", "role": "background", "slot": null}
+{"doc_id": "doc_6442", "role": "background", "slot": null}
+{"doc_id": "doc_6519", "role": "background", "slot": null}
+{"doc_id": "doc_6561", "role": "background", "slot": null}
+{"doc_id": "doc_6631", "role": "chain", "slot": "s15", "name": "Marten Limit", "step": 1, "real": false}
+{"doc_id": "doc_6651", "role": "background", "slot": null}
+{"doc_id": "doc_6656", "role": "chain", "slot": "s13", "name": "Lapwing Short Pack", "step": 2, "real": false}
+{"doc_id": "doc_6657", "role": "background", "slot": null}
+{"doc_id": "doc_6677", "role": "background", "slot": null}
+{"doc_id": "doc_6703", "role": "background", "slot": null}
+{"doc_id": "doc_6729", "role": "background", "slot": null}
+{"doc_id": "doc_6735", "role": "background", "slot": null}
+{"doc_id": "doc_6741", "role": "evidence", "slot": "s13"}
+{"doc_id": "doc_6844", "role": "background", "slot": null}
+{"doc_id": "doc_6852", "role": "background", "slot": null}
+{"doc_id": "doc_6873", "role": "chain", "slot": "s04", "name": "Magnolia Minimum", "step": 3, "real": true}
+{"doc_id": "doc_6920", "role": "background", "slot": null}
+{"doc_id": "doc_6931", "role": "background", "slot": null}
+{"doc_id": "doc_6958", "role": "background", "slot": null}
+{"doc_id": "doc_6976", "role": "background", "slot": null}
+{"doc_id": "doc_7005", "role": "other_matter", "slot": "s06"}
+{"doc_id": "doc_7057", "role": "background", "slot": null}
+{"doc_id": "doc_7078", "role": "background", "slot": null}
+{"doc_id": "doc_7085", "role": "background", "slot": null}
+{"doc_id": "doc_7089", "role": "background", "slot": null}
+{"doc_id": "doc_7101", "role": "chain", "slot": "s01", "name": "Badger Ration", "step": 4, "real": false}
+{"doc_id": "doc_7145", "role": "background", "slot": null}
+{"doc_id": "doc_7180", "role": "other_matter", "slot": "s10"}
+{"doc_id": "doc_7186", "role": "background", "slot": null}
+{"doc_id": "doc_7203", "role": "other_matter", "slot": "s10"}
+{"doc_id": "doc_7240", "role": "background", "slot": null}
+{"doc_id": "doc_7326", "role": "other_matter", "slot": "s02"}
+{"doc_id": "doc_7367", "role": "other_region", "slot": "s04"}
+{"doc_id": "doc_7380", "role": "chain", "slot": "s13", "name": "Lapwing Short Pack", "step": 4, "real": false}
+{"doc_id": "doc_7386", "role": "other_time", "slot": "s08"}
+{"doc_id": "doc_7461", "role": "background", "slot": null}
+{"doc_id": "doc_7473", "role": "background", "slot": null}
+{"doc_id": "doc_7505", "role": "background", "slot": null}
+{"doc_id": "doc_7512", "role": "other_time", "slot": "s03"}
+{"doc_id": "doc_7550", "role": "background", "slot": null}
+{"doc_id": "doc_7596", "role": "chain", "slot": "s04", "name": "Magnolia Minimum", "step": 2, "real": true}
+{"doc_id": "doc_7613", "role": "background", "slot": null}
+{"doc_id": "doc_7623", "role": "chain", "slot": "s09", "name": "Dormouse Share", "step": 4, "real": false}
+{"doc_id": "doc_7658", "role": "other_region", "slot": "s03"}
+{"doc_id": "doc_7663", "role": "chain", "slot": "s09", "name": "Thimble Case programme", "step": 3, "real": true}
+{"doc_id": "doc_7782", "role": "background", "slot": null}
+{"doc_id": "doc_7817", "role": "background", "slot": null}
+{"doc_id": "doc_7901", "role": "background", "slot": null}
+{"doc_id": "doc_7946", "role": "background", "slot": null}
+{"doc_id": "doc_7997", "role": "background", "slot": null}
+{"doc_id": "doc_8015", "role": "background", "slot": null}
+{"doc_id": "doc_8042", "role": "background", "slot": null}
+{"doc_id": "doc_8067", "role": "look_alike", "slot": "s11", "name": "Rowan Case", "terms": {"group": 3, "year": 2023, "period": 10, "region": "East", "month": "2024-01"}}
+{"doc_id": "doc_8082", "role": "background", "slot": null}
+{"doc_id": "doc_8114", "role": "background", "slot": null}
+{"doc_id": "doc_8135", "role": "background", "slot": null}
+{"doc_id": "doc_8168", "role": "background", "slot": null}
+{"doc_id": "doc_8181", "role": "background", "slot": null}
+{"doc_id": "doc_8186", "role": "background", "slot": null}
+{"doc_id": "doc_8237", "role": "background", "slot": null}
+{"doc_id": "doc_8300", "role": "reference", "slot": null}
+{"doc_id": "doc_8308", "role": "background", "slot": null}
+{"doc_id": "doc_8315", "role": "background", "slot": null}
+{"doc_id": "doc_8324", "role": "background", "slot": null}
+{"doc_id": "doc_8383", "role": "background", "slot": null}
+{"doc_id": "doc_8436", "role": "background", "slot": null}
+{"doc_id": "doc_8447", "role": "background", "slot": null}
+{"doc_id": "doc_8572", "role": "background", "slot": null}
+{"doc_id": "doc_8597", "role": "other_matter", "slot": "s15"}
+{"doc_id": "doc_8599", "role": "background", "slot": null}
+{"doc_id": "doc_8601", "role": "background", "slot": null}
+{"doc_id": "doc_8671", "role": "look_alike", "slot": "s03", "name": "Linnet Cap", "terms": {"group": 3, "year": 2019, "period": 10, "region": "North", "month": "2019-08"}}
+{"doc_id": "doc_8696", "role": "background", "slot": null}
+{"doc_id": "doc_8709", "role": "other_time", "slot": "s15"}
+{"doc_id": "doc_8737", "role": "background", "slot": null}
+{"doc_id": "doc_8738", "role": "background", "slot": null}
+{"doc_id": "doc_8741", "role": "background", "slot": null}
+{"doc_id": "doc_8775", "role": "background", "slot": null}
+{"doc_id": "doc_8804", "role": "other_region", "slot": "s15"}
+{"doc_id": "doc_8827", "role": "background", "slot": null}
+{"doc_id": "doc_8851", "role": "background", "slot": null}
+{"doc_id": "doc_8874", "role": "other_matter", "slot": "s03"}
+{"doc_id": "doc_8901", "role": "background", "slot": null}
+{"doc_id": "doc_8912", "role": "other_matter", "slot": "s06"}
+{"doc_id": "doc_9005", "role": "background", "slot": null}
+{"doc_id": "doc_9021", "role": "other_matter", "slot": "s10"}
+{"doc_id": "doc_9086", "role": "background", "slot": null}
+{"doc_id": "doc_9142", "role": "other_matter", "slot": "s07"}
+{"doc_id": "doc_9164", "role": "indirect", "slot": "s03", "name": "Kestrel Allocation", "terms": {"group": 3, "year": 2018, "period": 10, "region": "North", "month": "2018-08"}}
+{"doc_id": "doc_9172", "role": "background", "slot": null}
+{"doc_id": "doc_9190", "role": "other_region", "slot": "s02"}
+{"doc_id": "doc_9204", "role": "background", "slot": null}
+{"doc_id": "doc_9252", "role": "background", "slot": null}
+{"doc_id": "doc_9281", "role": "background", "slot": null}
+{"doc_id": "doc_9424", "role": "background", "slot": null}
+{"doc_id": "doc_9475", "role": "other_matter", "slot": "s04"}
+{"doc_id": "doc_9507", "role": "background", "slot": null}
+{"doc_id": "doc_9548", "role": "background", "slot": null}
+{"doc_id": "doc_9557", "role": "background", "slot": null}
+{"doc_id": "doc_9634", "role": "look_alike", "slot": "s12", "name": "Sycamore Trays", "terms": {"group": 3, "year": 2022, "period": 4, "region": "East", "month": "2022-07"}}
+{"doc_id": "doc_9666", "role": "background", "slot": null}
+{"doc_id": "doc_9683", "role": "background", "slot": null}
+{"doc_id": "doc_9702", "role": "background", "slot": null}
+{"doc_id": "doc_9716", "role": "reference", "slot": null}
+{"doc_id": "doc_9723", "role": "background", "slot": null}
+{"doc_id": "doc_9762", "role": "background", "slot": null}
+{"doc_id": "doc_9801", "role": "background", "slot": null}
+{"doc_id": "doc_9836", "role": "background", "slot": null}
+{"doc_id": "doc_9863", "role": "chain", "slot": "s01", "name": "Badger Ration", "step": 1, "real": false}
+{"doc_id": "doc_9866", "role": "other_region", "slot": "s13"}
+{"doc_id": "doc_9875", "role": "background", "slot": null}
+{"doc_id": "doc_9877", "role": "background", "slot": null}
+{"doc_id": "doc_9910", "role": "other_time", "slot": "s07"}
+{"doc_id": "doc_9932", "role": "chain", "slot": "s04", "name": "Otter Twofold", "step": 3, "real": false}
+{"doc_id": "doc_9963", "role": "chain", "slot": "s09", "name": "Dormouse Share", "step": 2, "real": false}
+{"doc_id": "doc_9983", "role": "other_matter", "slot": "s11"}
+{"doc_id": "doc_9995", "role": "background", "slot": null}

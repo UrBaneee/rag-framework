@@ -1,0 +1,19 @@
+Group Finance
+Trading calendar from trading year 2021 onwards
+
+The company has changed its trading year. From trading year 2021 onwards a trading year is named after the calendar year in which it BEGINS. It begins on 1 April and ends on 31 March of the following year. Trading year 2022, for example, begins on 1 April 2022. Each trading period is exactly one calendar month:
+
+period 1: April
+period 2: May
+period 3: June
+period 4: July
+period 5: August
+period 6: September
+period 7: October
+period 8: November
+period 9: December
+period 10: January
+period 11: February
+period 12: March
+
+Periods 10 to 12 therefore fall in the calendar year after the one that names the trading year. The months from November 2020 to March 2021 were booked as a bridging stretch of their own and carry no period number. For trading years 2017 to 2020 the earlier calendar still applies.

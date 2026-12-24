@@ -1,0 +1,44 @@
+{
+ "s01": {
+  "kind": "cancelled",
+  "measure": "revenue",
+  "direction": "down",
+  "reason": "withheld",
+  "record": "buried"
+ },
+ "s04": {
+  "kind": "cancelled",
+  "measure": "revenue",
+  "direction": "up",
+  "record": "buried"
+ },
+ "s07": {
+  "kind": "corrected",
+  "measure": "revenue",
+  "direction": "up",
+  "to_region": "East",
+  "record": "buried"
+ },
+ "s12": {
+  "kind": "corrected",
+  "measure": "revenue",
+  "direction": "up",
+  "to_region": "South",
+  "reason": "withheld",
+  "record": "buried"
+ },
+ "s13": {
+  "kind": "postponed",
+  "measure": "units",
+  "direction": "down",
+  "to_month": "2024-04",
+  "record": "buried"
+ },
+ "s15": {
+  "kind": "postponed",
+  "measure": "revenue",
+  "direction": "down",
+  "to_month": "2024-12",
+  "record": "buried"
+ }
+}

@@ -1,0 +1,26 @@
+Order rule sheet
+Name: Plover Sixes
+Region: East
+First day: 1 July 2023
+Last day: 31 July 2023
+Issued: 9 June 2023 by Group Logistics
+
+Rule
+Items are ordered in sixes: six, twelve, eighteen and so on. A request between two of these numbers is rounded up to the higher one.
+
+Reason
+The depot's tape machine is away for an overhaul in July. The only one on loan closes cartons of a single size, and that carton holds six items snugly. A part-filled carton bursts.
+
+Coverage
+All products and all channels. Different products may share a carton.
+
+Price
+The ordinary price of each item, for the rounded quantity. There is no reduction and no free item.
+
+Desks
+Explain the rounding before the order is confirmed. A second order placed to get round the rule is not accepted.
+
+End
+The depot's own machine returns at the end of July, and from 1 August 2023 any quantity may be ordered.
+
+Signed for Group Logistics: Matteo Vance

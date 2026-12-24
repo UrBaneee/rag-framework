@@ -6,6 +6,7 @@ import datetime as dt
 import json
 import random
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -459,3 +460,33 @@ def test_buried_record_violations(plan, damage, expected):
     else:
         record["time_window"] = extra[0]["time_window"]
     assert any(expected in p for p in cc.check(extra, {}, dq.slot_data(plan, design)))
+
+
+def test_the_committed_buried_corpus_withholds_two_reasons_and_hides_its_records():
+    dev, hard = _EB2 / "dev", _EB2 / "dev_hard2"
+    dq.eb2_corpus_hash.read_corpus(hard / "corpus", hard / "labels.jsonl")
+
+    def rows(folder, name):
+        return [json.loads(x) for x in (folder / name).read_text(encoding="utf-8").splitlines()]
+
+    validate_corpus_labels(rows(hard, "labels.jsonl"))
+    docs, causes = cc.read_base(hard)
+    base, base_causes = cc.read_base(dev)
+    design = json.loads((hard / "void_design.json").read_text())
+    withheld = [ref for ref, v in design.items() if v.get("reason") == "withheld"]
+    kept, left = cc.withhold(base, base_causes, withheld)
+    assert withheld == ["s01", "s12"] and causes == left and len(docs) == 284
+    assert {d["doc_id"]: d for d in kept}.items() <= {d["doc_id"]: d for d in docs}.items()
+    assert not {d["doc_id"] for d in base} - {d["doc_id"] for d in kept} & {d["doc_id"] for d in docs}
+    text = " ".join(d["text"] for d in docs)
+    assert "Lantern" not in text and "Breakwater" not in text
+
+    slots = json.loads((hard / "slot_data.json").read_text())
+    assert cc.check([{k: v for k, v in d.items() if k != "doc_id"} for d in docs], causes, slots) == []
+    truth = rows(hard, "truth.jsonl")
+    assert len(truth) == len(design) == 6 and {r["void_kind"] for r in truth} == set(dq.VOID_KINDS)
+    assert set((hard / "question_specs.jsonl").read_text().splitlines()) < set(
+        (dev / "question_specs.jsonl").read_text().splitlines())
+    classes = Counter(r["class"] for r in truth)
+    assert classes == {"undocumented": 4, "documented": 2}
+    assert all(("cause" in r) == bool(r["evidence_docs"]) == (r["class"] == "documented") for r in truth)

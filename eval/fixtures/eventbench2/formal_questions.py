@@ -90,6 +90,7 @@ def reference(terms: Mapping) -> dict:
 
     a, b = cal["old_first_month"], cal["new_first_month"]
     return {
+        "depots": dict(check_corpus.DEPOTS),
         "directories": [
             directory(groups["old"], _date("2017-01", 1), _date(f"{change - 1}-12", 31)),
             directory(groups["new"], _date(f"{change}-01", 1), None)],

@@ -101,6 +101,17 @@ FORBIDDEN = {
 
 
 FORMAL_FORMAT = "eventbench2.formal_slots/1"
+#: The company's depot towns. Facts of the company, as the public background
+#: documents use them: the formal set keeps them.
+DEPOTS = {"Central": "Dunmore Junction", "East": "Brackwater", "North": "Hallerton", "South": "Marl Bend",
+          "West": "Tolliver"}
+_DEPOT_WORDS = r"(?i)\b(Dunmore|Brackwater|Hallerton|Marl Bend|Tolliver)\b"
+#: Capitalised words that can stand before "depot" without being its name.
+_NOT_A_NAME = {"a", "all", "an", "and", "another", "any", "at", "both", "but", "by", "dear", "each", "every", "for",
+               "from", "her", "his", "home", "if", "in", "its", "last", "my", "new", "next", "no", "of", "old", "on",
+               "one", "only", "or", "other", "our", "same", "some", "that", "the", "their", "this", "to", "when",
+               "which", "whose", "your",
+               "company", "group", "head", "local", "main", "regional", "supply"} | {r.lower() for r in REGIONS} | {m.lower() for m in _MONTH_NAMES}
 #: Names the development documents use, refused in the formal set.
 RESERVED_NAMES = (
     "Alder Extra", "Anvil Minimum", "Badger Ration", "Breakwater", "Cinder Path", "Copperfield",
@@ -109,11 +120,32 @@ RESERVED_NAMES = (
     "Lapwing Short Pack", "Larkspur", "Linnet Cap", "Magnolia Minimum", "Maple Fives", "Marten Limit",
     "Nightjar Limit", "Otter Twofold", "Pared Set", "Pewter Ceiling", "Plover Sixes", "Rowan Case",
     "Saffron Step", "Silver Pine", "Siskin Share", "Sycamore Trays", "Teasel Holdback", "Tessera",
-    "Thimble Case", "Walnut Trio", "Brackwater", "Dunmore Junction", "Hallerton", "Marl Bend", "Tolliver")
+    "Thimble Case", "Walnut Trio")
 FORMAL_FORBIDDEN = {
     "a slot's number": r"\bs\d{2}\b",
     "a name of the development documents": r"(?i)\b(" + "|".join(RESERVED_NAMES) + r")\b",
 }
+
+
+def _depot_problem(text: str) -> str | None:
+    """A depot name that is not the company's, or one given to another region."""
+    flat = " ".join(text.split())
+    known = {name.lower() for name in DEPOTS.values()}
+    named = re.findall(r"\b((?:[A-Z][a-z]+ )?[A-Z][a-z]+) (?:depot|Depot)\b", flat)
+    named += re.findall(r"\b[Dd]epot (?:at|in|of) ((?:[A-Z][a-z]+ )?[A-Z][a-z]+)\b", flat)
+    for found in named:
+        words = found.split()
+        while words and words[0].lower() in _NOT_A_NAME:
+            words = words[1:]
+        said = " ".join(words).lower()
+        if words and not any(said == k or said.endswith(" " + k) for k in known):
+            return f"not one of the company's depot names: {' '.join(words)!r}"
+    for region, name in DEPOTS.items():
+        others = "|".join(r for r in REGIONS if r != region)
+        if re.search(rf"\b{name}(?: depot| office)?(?:,| in| of| for| \()? ?(?:the )?({others}) region\b", flat) \
+                or re.search(rf"\b({others}) region(?:'s)? (?:depot (?:at |in |of )?)?{name}\b", flat):
+            return f"{name} is the depot of the {region} region"
+    return None
 
 
 def parse_slot_data(data) -> tuple[list[dict], dict | None]:
@@ -324,6 +356,11 @@ def _ending_problems(docs: list[dict], by_ref: dict) -> list[str]:
     return problems
 
 
+def _table(pattern: str, text: str) -> dict:
+    """``{number: entry}`` of the lines of one table."""
+    return {n: rest[0] if len(rest) == 1 else tuple(rest) for n, *rest in re.findall(pattern, text)}
+
+
 def _reference_problems(docs: list[dict], reference: dict) -> list[str]:
     """Formal set: one document for each table of the reference, saying exactly it."""
     texts = [d["text"] for d in docs if d["role"] == "reference"]
@@ -332,8 +369,9 @@ def _reference_problems(docs: list[dict], reference: dict) -> list[str]:
         phrases = [f"from {directory['in_force_from']}"]
         if directory["in_force_to"]:
             phrases.append(f"to {directory['in_force_to']}")
-        pattern = rf"(?m)^\W*supply group (\d)\s*:.*\b({'|'.join(REGIONS)}) region\b"
-        tables.append(("directory of supply groups", pattern, directory["supply_groups"], phrases))
+        pattern = rf"(?m)^\W*supply group (\d)\s*:\s*(.+?) depot, ({'|'.join(REGIONS)}) region\b"
+        wanted = {n: (reference["depots"][region], region) for n, region in directory["supply_groups"].items()}
+        tables.append(("directory of supply groups", pattern, wanted, phrases))
     gap = reference["no_period"]
     for i, calendar_ in enumerate(reference["calendars"]):
         phrases = [calendar_["trading_years"]] + ([gap["from"], gap["to"]] if i else [])
@@ -341,7 +379,7 @@ def _reference_problems(docs: list[dict], reference: dict) -> list[str]:
         tables.append(("trading calendar", pattern, calendar_["periods"], phrases))
     problems = []
     for number, (what, pattern, wanted, phrases) in enumerate(tables, 1):
-        matching = [t for t in texts if dict(re.findall(pattern, t)) == wanted
+        matching = [t for t in texts if _table(pattern, t) == wanted
                     and all(p in " ".join(t.split()) for p in phrases)]
         if len(matching) != 1:
             problems.append(f"reference table {number} ({what}): exactly one document gives it, "
@@ -447,6 +485,11 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
             found = re.search(pattern, text)
             if found:
                 bad(f"contains {what}: {found[0]!r}")
+        if formal:
+            if role in TERM_ROLES and re.search(_DEPOT_WORDS, text):
+                bad("a document in internal terms names no depot")
+            elif _depot_problem(text):
+                bad(_depot_problem(text))
         if role == "reference" and (d["regions"] is not None or d["time_window"] is not None):
             bad("a reference document has null regions and a null time window")
         if role in NO_SLOT:

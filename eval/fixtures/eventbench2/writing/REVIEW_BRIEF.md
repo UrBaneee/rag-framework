@@ -17,6 +17,10 @@ the computer and do not use the web. If something is unclear, ask the user.
 
 `slot_data.json` has `slots`, a list of region and month pairs ("cells"), and
 `reference`, the company's tables of supply groups and trading periods.
+`reference.depots` gives the depot town of each region. These five names are
+facts of the company and are used as given; a document that gives a region
+another depot, or a depot another region, is a finding (`terms_unclear`). A
+depot name in an `indirect` or look-alike document gives its region away.
 
 * `documented`: one reason changed `measure` (`revenue` or `units`) in
   `direction` (`up` or `down`) there. `causes.json` states that reason.

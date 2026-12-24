@@ -209,7 +209,8 @@ def _drafts(data):
 
     for i, directory in enumerate(reference["directories"]):
         until = f" to {directory['in_force_to']}" if directory["in_force_to"] else ""
-        lines = "".join(f"\nsupply group {n}: Town{n} depot, {r} region" for n, r in directory["supply_groups"].items())
+        lines = "".join(f"\nsupply group {n}: {reference['depots'][r]} depot, {r} region"
+                        for n, r in directory["supply_groups"].items())
         add("reference", None, None, None,
             _words(rng, f"In force from {directory['in_force_from']}{until}.{lines}\n\n"))
     for i, cal in enumerate(reference["calendars"]):
@@ -309,6 +310,16 @@ def _damage(docs, damage):
     elif damage == "evidence":
         first = next(d for d in docs if d["role"] == "evidence")
         docs.append({**first, "file": "again.txt", "text": first["text"] + " once more"})
+    elif damage == "other_depot":
+        links[0]["text"] += " Collect it from the Quarry Lane depot."
+    elif damage == "wrong_region":
+        links[0]["text"] += " Ask Hallerton depot, South region."
+    elif damage == "directory_depot":
+        d = next(d for d in docs if d["role"] == "reference" and "Brackwater depot" in d["text"])
+        d["text"] = d["text"].replace("Brackwater depot", "Tolliver depot")
+    elif damage in ("indirect_depot", "look_depot"):
+        role = "indirect" if damage == "indirect_depot" else "look_alike"
+        next(d for d in docs if d["role"] == role)["text"] += " Ring Marl Bend."
     return docs
 
 
@@ -320,6 +331,8 @@ def _cell_month(link, docs):
 @pytest.mark.parametrize("damage,expected", [
     ("reserved", "a name of the development documents"), ("moved", "a moved arrangement"),
     ("table", "reference table"), ("look", "the slot data lists"), ("evidence", "exactly one evidence"),
+    ("other_depot", "not one of the company's depot names"), ("wrong_region", "is the depot of the North region"),
+    ("directory_depot", "reference table"), ("indirect_depot", "names no depot"), ("look_depot", "names no depot"),
 ])
 def test_formal_violations(writer, drafts, damage, expected):
     docs, causes = drafts
@@ -341,6 +354,29 @@ def test_a_redacted_failure_says_only_how_many(writer, drafts, tmp_path, capsys)
     (tmp_path / "drafts" / "manifest.jsonl").write_text("not json: s01 East\n")
     assert cc.main(args) == 1
     assert capsys.readouterr().out == "failed: could not run (JSONDecodeError)\n"
+
+
+def test_the_depot_names_are_company_facts_and_programme_names_stay_refused(writer, drafts):
+    assert writer["reference"]["depots"] == cc.DEPOTS
+    docs, causes = drafts
+    docs = [dict(d) for d in docs]
+    link = next(d for d in docs if d["role"] == "chain")
+    link["text"] += (" The Hallerton depot and the Dunmore Junction depot, Central region. The North depot."
+                     " The East region's depot at Brackwater. Hallerton office for the North region.")
+    assert cc.check(docs, causes, writer["slots"], reference=writer["reference"]) == []
+    assert not re.search("|".join(cc.DEPOTS.values()), "|".join(cc.RESERVED_NAMES))
+    assert {"Magnolia Minimum", "Kestrel"} <= set(cc.RESERVED_NAMES)
+
+
+def test_the_public_background_agrees_with_the_formal_tables():
+    """No supply group or trading period scheme of its own, and each depot where the table puts it."""
+    pool = [d for d in cc.read_base(_EB2 / "dev")[0] if d["role"] == "background"]
+    assert not any(re.search(r"(?i)supply group|trading (year|period|calendar)", d["text"]) for d in pool)
+    assert not any(cc._depot_problem(d["text"]) for d in pool)
+    for region, town in cc.DEPOTS.items():
+        with_town = [d for d in pool if town in d["text"]]
+        found = Counter(r for d in with_town for r in cc.REGIONS if re.search(rf"\b{r}\b", d["text"]))
+        assert found.most_common(1)[0][0] == region
 
 
 def test_a_text_copied_from_the_development_set_is_found():

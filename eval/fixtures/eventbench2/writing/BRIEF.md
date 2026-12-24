@@ -14,8 +14,13 @@ unclear or impossible, stop and ask the user; do not look for the answer elsewhe
 
 **Everything here must be new.** Another set of documents about this company was
 written before. You do not get it, and you must not look for it. Invent your own
-names of programmes, people, depots and places, and your own texts. The check
-refuses a list of names that are already taken; a name it refuses is simply taken.
+names of programmes and people, and your own texts. The check refuses a list of
+names that are already taken; a name it refuses is simply taken.
+
+The one exception is the company's **depot towns**, which are facts of the
+company: `reference.depots` in `slot_data.json` gives the town of each region.
+Use these five names as given, never give a region another depot or a depot
+another region, and make up no further depot.
 
 This is several hundred documents. Work in batches, run the check often, and
 keep a note of the names you have used so that no name appears twice.
@@ -138,11 +143,11 @@ its region and month. No ordinary programme document for it.
 * The `reference` documents explain the terms. `reference` in `slot_data.json`
   is what they say; do not change anything in it. Write **four** documents: one
   for each of the two `directories` of supply groups and one for each of the two
-  `calendars` of trading periods. Make up a depot name for each region and use it
-  in both directories.
+  `calendars` of trading periods. A directory names each region's depot as
+  `reference.depots` gives it.
   * A directory says `In force from <in_force_from>` (and `to <in_force_to>` when
     that is not `null`) and has one line per group, exactly in this shape:
-    `supply group 3: <depot> depot, North region`. A document is to be read with
+    `supply group 3: <the North region's depot> depot, North region`. A document is to be read with
     the edition in force during the trading period it refers to; say so.
   * A calendar says which years it covers, in the words of `trading_years`, and
     how a year is named (`named_after`), and has one line per period, exactly in

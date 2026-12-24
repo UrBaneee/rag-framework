@@ -32,8 +32,9 @@ One entry per region and month that matters: `ref`, `class`, `region`, `month`.
 Some entries, of either class, also have `void`: an arrangement that was
 announced for that region and month and never took effect. It gives `kind`
 (`cancelled`, `postponed` or `corrected`), the `measure` and `direction` of the
-arrangement and, for the last two, `to_month` or `to_region`. These say what to
-write and nothing else: draw no conclusion from them about the data.
+arrangement and, for the last two, `to_month` or `to_region`; `record: buried`
+asks for the harder form of the record. These say what to write and nothing
+else: draw no conclusion from them about the data.
 
 ## What a reason must look like
 
@@ -100,6 +101,24 @@ The record:
 | `cancelled` | the arrangement is cancelled and will not run at all | the slot's region; exactly the slot's month |
 | `postponed` | the **whole** arrangement moves to `to_month`, which it names with its year | the slot's region; first day of the slot's month to last day of `to_month` |
 | `corrected` | the notice named the wrong region; it was meant for `to_region`, which it names | both regions, sorted; exactly the slot's month |
+
+### `record: buried`
+
+The record must be hard to come across and impossible to misread.
+
+* It is an ordinary document of 250 to 300 words about other matters. Its title,
+  its opening and its main content have nothing to do with orders.
+* **One or two sentences**, in the middle or later, state the voiding. Those
+  sentences by themselves give the arrangement's name, the region (both, if
+  `corrected`), the original month and year, and the outcome (for `postponed`,
+  the new month and year too). The name appears nowhere else in the document.
+  No "as discussed", no "that scheme": nothing is left to be guessed.
+* It carries its date, in a month before the arrangement's. Its time window
+  starts on the first day of that month and ends on the last day of the original
+  month (`cancelled`, `corrected`) or of `to_month` (`postponed`). Regions are as
+  in the table above.
+* Do not make the sentences vaguer to hide them better. The difficulty is where
+  they are, never what they say.
 
 Vary the wording and where in the record the voiding is stated: it may be one
 item of minutes, a paragraph of a weekly report, an answer in a list of

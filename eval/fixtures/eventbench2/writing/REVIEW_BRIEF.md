@@ -50,7 +50,10 @@ that is **not** in the list is expected and is not a finding.
 For every cell with `void`, check that both documents exist: an announcement that
 reads as in force, with no sign that it was later voided, and a document of
 another kind, dated before the first day, that names the arrangement, region and
-month and says which of the three happened. Where it moved to another month or
+month and says which of the three happened. Where the entry has
+`record: buried`, that document is about other matters and says it in one or two
+sentences; those sentences alone must give the arrangement's name, region,
+original month and outcome, and a reader who finds them must have no doubt. Where it moved to another month or
 region, check that it contradicts nothing there. In a `documented` cell neither
 may mention the recorded programme.
 

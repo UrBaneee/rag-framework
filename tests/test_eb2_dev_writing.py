@@ -392,3 +392,70 @@ def test_the_committed_hard_corpus_is_the_development_one_plus_the_void_pairs():
         notice, record = row["void_docs"]
         assert (notice["part"], record["part"]) == ("notice", "record")
         assert [roles[d["doc_id"]]["role"] for d in (notice, record)] == list(cc.VOID_ROLES)
+
+
+# -- buried records and withheld reasons --------------------------------------
+
+
+def _buried(plan, ref="s01"):
+    """A cancelled arrangement with a buried record on the first documented slot."""
+    cells = {r["ref"]: r for r in dq.slot_data(plan)}
+    ref = next(r for r in cells if cells[r]["class"] == "documented")
+    slot = dq.refs(plan)[ref]
+    design = {ref: {"kind": "cancelled", "measure": slot["metric"], "direction": slot["direction"],
+                    "record": "buried", "reason": "withheld"}}
+    year, month = map(int, slot["month"].split("-"))
+    dated = dt.date(year, month, 1) - dt.timedelta(days=20)
+    rng = random.Random(11)
+
+    def filler(n):
+        return " ".join("".join(rng.choice("bcdfg") + rng.choice("aeiou") for _ in range(2)) for _ in range(n))
+
+    notice = _void_drafts(plan, {ref: design[ref]})[0]
+    statement = (f"The Quillfeather Rule A for the {slot['region']} region in "
+                 f"{dt.date(year, month, 1):%B %Y} is cancelled.")
+    record = {**_void_drafts(plan, {ref: design[ref]})[1],
+              "time_window": {"start": f"{dated:%Y-%m}-01", "end": cc.month_window(slot["month"])["end"]},
+              "text": f"Staff page, {dated:%B %Y}. {filler(130)}. {statement} {filler(110)}."}
+    return ref, design, [notice, record], statement, filler
+
+
+def test_a_buried_record_and_a_withheld_reason(plan, corpus):
+    docs, causes, _ = corpus
+    ref, design, extra, _, _ = _buried(plan)
+    kept, left = cc.withhold(docs, causes, [ref])
+    matter = next(d for d in kept if d["slot"] == ref and d["role"] == "other_matter")
+    more = {**matter, "file": "more.txt", "text": _text(random.Random(12), matter["text"].split(".")[0] + ".")}
+    slots = dq.slot_data(plan, design)
+    row = next(s for s in slots if s["ref"] == ref)
+    assert row["class"] == "unexplained" and "direction" not in row and "reason" not in row["void"]
+    assert cc.check(kept + [more] + extra, left, slots) == []
+    assert any("gets no evidence" in p for p in cc.check(docs + extra, left, slots))
+    with pytest.raises(ValueError):
+        cc.withhold(docs, causes, ["s99"])
+    specs, truth = dq.build(plan, void=design, hard_only=True)
+    assert [t["class"] for t in truth] == ["undocumented"] and specs[0] in dq.build(plan)[0]
+
+
+@pytest.mark.parametrize("damage,expected", [
+    ("short", "250-300 words"), ("early", "middle or later"), ("twice", "one or two adjoining"),
+    ("split", "sentences give all of"), ("undated", "gives its date"), ("window", "earlier month"),
+])
+def test_buried_record_violations(plan, damage, expected):
+    ref, design, extra, statement, filler = _buried(plan)
+    record = extra[1]
+    if damage == "short":
+        record["text"] = record["text"].rsplit(". ", 1)[0].rsplit(" ", 40)[0] + "."
+    elif damage == "early":
+        record["text"] = record["text"].replace(statement + " ", "").replace(". ", f". {statement} ", 1)
+    elif damage == "twice":
+        record["text"] += " Quillfeather Rule A again."
+    elif damage == "split":
+        region = dq.refs(plan)[ref]["region"]
+        record["text"] = record["text"].replace(f"the {region} region", "our area") + f" Seen from {region}."
+    elif damage == "undated":
+        record["text"] = record["text"].replace("Staff page, ", "Staff page. ").replace(
+            f"{dt.date.fromisoformat(record['time_window']['start']):%B %Y}. ", "", 1)
+    else:
+        record["time_window"] = extra[0]["time_window"]
+    assert any(expected in p for p in cc.check(extra, {}, dq.slot_data(plan, design)))

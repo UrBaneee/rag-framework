@@ -25,7 +25,10 @@ notice that never took effect (``kind`` cancelled, postponed or corrected;
 carries it as ``void``, and the truth rows of such a slot get ``void_kind`` and
 ``void_docs`` (``part`` notice or record). The two documents are neither evidence
 nor distractors. ``--hard-only`` keeps only the attribution questions of the
-slots in the design.
+slots in the design. ``"record": "buried"`` in an entry asks for the longer
+record that states the voiding in passing. ``"reason": "withheld"`` on a
+documented slot takes its recorded reason away for this set: the slot data calls
+it unexplained and the truth undocumented; the writer is not told.
 
 * ``slot_data.json``: the only slot information the document writer gets. It
   has no ids, magnitudes or localization membership, and does not tell an
@@ -91,12 +94,20 @@ def _check_void(ref: str, void: Mapping, slot: Mapping) -> None:
     if kind not in VOID_KINDS:
         raise ValueError(f"{ref}: kind is one of {sorted(VOID_KINDS)}")
     extra = {VOID_KINDS[kind]} - {None}
-    if set(void) != {"kind", "measure", "direction"} | extra:
+    if set(void) - {"record", "reason"} != {"kind", "measure", "direction"} | extra:
         raise ValueError(f"{ref}: a {kind} arrangement has kind, measure, direction {sorted(extra)}")
+    if void.get("record", "buried") != "buried":
+        raise ValueError(f"{ref}: record is buried or left out")
+    if "reason" in void and (void["reason"] != "withheld" or slot["type"] != "documented"):
+        raise ValueError(f"{ref}: only a documented slot's reason can be withheld")
     if void["measure"] != slot["metric"] or void["direction"] not in ("up", "down"):
         raise ValueError(f"{ref}: the arrangement changes the measure the question asks about, up or down")
     if slot["direction"] and void["direction"] != slot["direction"]:
         raise ValueError(f"{ref}: the arrangement goes the way the data does")
+
+
+def _withheld(void: Mapping | None, ref: str) -> bool:
+    return bool(void) and void.get(ref, {}).get("reason") == "withheld"
 
 
 def slot_data(plan: Mapping, void: Mapping[str, Mapping] | None = None) -> list[dict]:
@@ -104,13 +115,14 @@ def slot_data(plan: Mapping, void: Mapping[str, Mapping] | None = None) -> list[
     if void and set(void) - set(refs(plan)):
         raise ValueError("the void design names a slot the plan does not have")
     for ref, s in refs(plan).items():
-        row = {"ref": ref, "class": "documented" if s["type"] == "documented" else "unexplained",
+        documented = s["type"] == "documented" and not _withheld(void, ref)
+        row = {"ref": ref, "class": "documented" if documented else "unexplained",
                "region": s["region"], "month": s["month"]}
-        if s["type"] == "documented":
+        if documented:
             row |= {"measure": s["metric"], "direction": s["direction"]}
         if void and ref in void:
             _check_void(ref, void[ref], s)
-            row["void"] = dict(void[ref])
+            row["void"] = {k: v for k, v in void[ref].items() if k != "reason"}
         out.append(row)
     return out
 
@@ -130,7 +142,8 @@ def build(
     """``(specs, truth rows)``. Both or neither of ``causes`` (writer ref to the
     recorded cause) and ``roles`` (the checker's ``roles.jsonl``)."""
     ref_of = {s["id"]: ref for ref, s in refs(plan).items()}
-    documented = {ref_of[s["id"]] for s in _slots(plan) if s["type"] == "documented"}
+    documented = {ref_of[s["id"]] for s in _slots(plan)
+                  if s["type"] == "documented" and not _withheld(void, ref_of[s["id"]])}
     if (causes is None) != (roles is None):
         raise ValueError("causes and document roles come together")
     if causes is not None:
@@ -140,11 +153,12 @@ def build(
             raise ValueError("evidence documents must be those of exactly the documented slots")
     specs, truth, loc = [], [], 0
     for number, s in enumerate(_slots(plan), 1):
-        row = {"class": CLASS_OF[s["type"]], "region": s["region"], "month": s["month"],
+        recorded = ref_of[s["id"]] in documented
+        row = {"class": "undocumented" if _withheld(void, ref_of[s["id"]]) else CLASS_OF[s["type"]], "region": s["region"], "month": s["month"],
                "direction": s["direction"], "event_id": s["id"]}
         if causes is not None:
             ref = ref_of[s["id"]]
-            if s["type"] == "documented":
+            if recorded:
                 row["cause"] = causes[ref]
             row["evidence_docs"] = _documents(roles, ref, ("evidence",))
             row["distractor_docs"] = _documents(roles, ref, DISTRACTOR_ROLES)

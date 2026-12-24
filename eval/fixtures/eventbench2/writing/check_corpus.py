@@ -18,6 +18,12 @@ A slot row of ``slot_data.json`` may carry ``void`` (``kind``, ``measure``,
 has one ``void_notice`` and one ``void_record``; their manifest lines, and their
 lines in ``roles.jsonl``, also give the arrangement's ``name``.
 
+``void`` may also have ``"record": "buried"``: the record is then a longer
+document about other matters that states the voiding in one or two sentences.
+
+``--withhold s01 ...`` (with ``--base``) leaves out the base corpus's evidence
+documents and causes of those slots, which the slot data then calls unexplained.
+
 ``--base`` adds the drafts to a finished corpus: its documents, ids and causes
 are kept, ``drafts/`` needs no ``causes.json``, the new ids are unused ones, and
 the combined corpus is checked as a whole.
@@ -47,6 +53,8 @@ VOID_ROLES = ("void_notice", "void_record")  # a notice that never took effect, 
 ROLES = ("evidence", "other_matter", "other_time", "other_region", *VOID_ROLES, "background")
 LENGTH = {role: (120, 300) for role in ROLES} | {"background": (100, 300)}
 BACKGROUND = (190, 210)
+BURIED_LENGTH = (250, 300)  # a void record that hides its statement among other matters
+BURIED_AFTER = 0.4  # share of the words that come before the statement, at least
 MIN_SINGLE_MONTH = 100  # background documents labelled one region, one whole month
 MIN_BUSY_CELLS = 40  # non-slot region-months with two or more of those
 MAX_UNTIMED = 30
@@ -97,6 +105,24 @@ def bad_labels(regions, window) -> str | None:
     return None
 
 
+def _buried_statement(text: str, name: str, needed: list[str]) -> str | None:
+    """The one or two sentences that void a buried record's arrangement."""
+    sentences = [" ".join(s.split()) for s in re.split(r"(?<=[.!?])\s+|\n\s*\n", text) if s.strip()]
+    name = " ".join(name.split()).lower()
+    with_name = [i for i, s in enumerate(sentences) if name in s.lower()]
+    if not with_name or with_name[-1] - with_name[0] > 1:
+        return "a buried record names the arrangement in one or two adjoining sentences only"
+    first = with_name[0]
+    before = sum(len(s.split()) for s in sentences[:first])
+    if before < BURIED_AFTER * len(text.split()):
+        return "a buried record states the voiding in the middle or later"
+    spans = [" ".join(sentences[a:a + 2]) for a in {max(first - 1, 0), first}
+             if a <= first and with_name[-1] <= a + 1]
+    if not any(all(item in span for item in needed) for span in spans):
+        return f"those one or two sentences give all of {needed}"
+    return None
+
+
 def _void_labels(d: dict, slot: dict, slot_cells: set) -> str | None:
     """What is wrong with the labels or the text of a void document, if anything."""
     void, region, month, text = slot["void"], slot["region"], slot["month"], d["text"]
@@ -112,6 +138,12 @@ def _void_labels(d: dict, slot: dict, slot_cells: set) -> str | None:
         if to == region or (to, month) in slot_cells:
             return "a corrected notice meant another region that is not a slot that month"
         regions, named = sorted([region, to]), named + [to]
+    buried = d["role"] == "void_record" and void.get("record") == "buried"
+    if buried:  # its window starts in the month it is dated, before the slot's month
+        start = str((d["time_window"] or {}).get("start"))
+        if not (start.endswith("-01") and start[:7] < month):
+            return "a buried record's window starts on the first day of an earlier month, the one it is dated in"
+        window = {**window, "start": start}
     if d["regions"] != regions or d["time_window"] != window:
         return f"{d['role']} of a {void['kind']} arrangement is labelled {regions} {window}"
     for item in named:
@@ -123,6 +155,15 @@ def _void_labels(d: dict, slot: dict, slot_cells: set) -> str | None:
     flat = " ".join(text.split()).lower()
     if " ".join(d["name"].split()).lower() not in flat:
         return f"the text must name the arrangement, {d['name']!r}"
+    if buried:
+        def words(month_):
+            return [_MONTH_NAMES[int(month_[5:7]) - 1], month_[:4]]
+
+        dated = " ".join(words(window["start"][:7]))
+        if dated not in " ".join(text.split()):
+            return f"a buried record gives its date ({dated})"
+        needed = [x for item in named for x in ([item] if item in REGIONS else words(item))]
+        return _buried_statement(text, d["name"], needed)
     return None
 
 
@@ -158,6 +199,8 @@ def check(docs: list[dict], causes: dict, slots: list[dict]) -> list[str]:
         usable.append(d)
         text = d["text"]
         low, high = LENGTH[role]
+        if role == "void_record" and by_ref.get(slot, {}).get("void", {}).get("record") == "buried":
+            low, high = BURIED_LENGTH
         if not low <= len(text.split()) <= high:
             bad(f"{role} documents have {low}-{high} words, this one has {len(text.split())}")
         if not text.isascii():
@@ -302,10 +345,19 @@ def read_base(folder: Path) -> tuple[list[dict], dict]:
     return docs, json.loads((folder / "causes.json").read_text(encoding="utf-8"))
 
 
-def build(docs: list[dict], out: Path, seed: int) -> None:
-    """Documents that already have a ``doc_id`` keep it."""
+def withhold(docs: list[dict], causes: dict, refs: list[str]) -> tuple[list[dict], dict]:
+    """A finished corpus without the reasons of ``refs``."""
+    unknown = set(refs) - set(causes)
+    if unknown:
+        raise ValueError(f"no recorded reason to withhold for {sorted(unknown)}")
+    return ([d for d in docs if not (d["role"] == "evidence" and d["slot"] in refs)],
+            {ref: cause for ref, cause in causes.items() if ref not in refs})
+
+
+def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset()) -> None:
+    """Documents that already have a ``doc_id`` keep it; ``taken`` ids are not drawn."""
     rng = random.Random(seed)
-    kept = {int(d["doc_id"][4:]) for d in docs if "doc_id" in d}
+    kept = {int(d["doc_id"][4:]) for d in docs if "doc_id" in d} | {int(i[4:]) for i in taken}
     new = sum("doc_id" not in d for d in docs)
     drawn = iter(rng.sample([n for n in range(1, 10_000) if n not in kept], new))
     numbers = [int(d["doc_id"][4:]) if "doc_id" in d else next(drawn) for d in docs]
@@ -333,14 +385,20 @@ def main(argv=None) -> int:
     ap.add_argument("--slots", required=True, type=Path)
     ap.add_argument("--out", required=True, type=Path)
     ap.add_argument("--base", type=Path, help="a finished corpus to add the drafts to")
+    ap.add_argument("--withhold", nargs="+", default=[], help="slots whose base evidence is left out")
     ap.add_argument("--id-seed", type=int, help="for tests; otherwise drawn from the system")
     args = ap.parse_args(argv)
+    if args.withhold and not args.base:
+        ap.error("--withhold needs --base")
     if args.out.exists():
         ap.error("--out exists; remove it first")
     slots = json.loads(args.slots.read_text(encoding="utf-8"))
     rows = [json.loads(x) for x in (args.drafts / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if x]
     base, causes = read_base(args.base) if args.base else (
         [], json.loads((args.drafts / "causes.json").read_text(encoding="utf-8")))
+    taken = {d["doc_id"] for d in base}
+    if args.withhold:
+        base, causes = withhold(base, causes, args.withhold)
     problems = []
     listed = [r.get("file") for r in rows]
     on_disk = {p.name for p in args.drafts.glob("*.txt")}
@@ -356,7 +414,8 @@ def main(argv=None) -> int:
         print("\n".join(problems))
         print(f"{len(problems)} problems; nothing written")
         return 1
-    build(docs, args.out, args.id_seed if args.id_seed is not None else random.SystemRandom().randrange(2**62))
+    build(docs, args.out, args.id_seed if args.id_seed is not None else random.SystemRandom().randrange(2**62),
+          taken)
     (args.out / "causes.json").write_text(json.dumps(causes, indent=1) + "\n", encoding="ascii")
     print(f"passed: {len(docs)} documents, {sum(len(d['text'].split()) for d in docs)} words")
     return 0

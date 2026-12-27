@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import random
 import re
+import subprocess
 import sys
 from collections import Counter
 from pathlib import Path
@@ -146,15 +147,19 @@ def _drafts(data):
     at = {}
     plan_terms = []  # (group, year, period) -> a cell, from the reference tables
     change = int(reference["directories"][1]["in_force_from"].split()[-1])
-    names = iter(f"{a}{b}{c}o Rule" for a in "QVZ" for b in "aeiou" for c in "bcdfglmnprstv")
+    names = iter(f"{a}{b}{c}{d}o Rule" for a in "QVZ" for b in "aeiou" for c in "bcdfglmnprstv" for d in "aeiu")
     docs, causes = [], {}
+    batch_of = {ref: b["batch"] for b in data["batches"] for ref in b["slots"]}
+    matter_words = {}
 
     def add(role, slot, regions, window, text, **more):
         docs.append({"role": role, "slot": slot, "regions": regions, "time_window": window, "text": text} | more)
 
     def plain(role, ref, region, month):
-        add(role, ref, [region], cc.month_window(month),
-            _words(rng, f"Note for the {region} region, {dt.date.fromisoformat(month + '-01'):%B %Y}."))
+        more = {"name": next(names)} if role != "other_matter" else {}
+        add(role, ref, [region], cc.month_window(month), _words(
+            rng, f"{more.get('name', 'Note')} for the {region} region, "
+                 f"{dt.date.fromisoformat(month + '-01'):%B %Y}."), **more)
 
     def terms_of(t):
         """The cell the made-up writer reads from the reference tables."""
@@ -177,15 +182,14 @@ def _drafts(data):
     for s in rows:
         ref, region, month = s["ref"], s["region"], s["month"]
         previous = months[months.index(month) - 1] if month != months[0] else None
-        matter = 2
         for chain in s.get("chains", []):
             name, real = next(names), bool(chain.get("real"))
             if real:
-                matter = 1
                 add("evidence", ref, [region], cc.month_window(month),
-                    _words(rng, f"{name} for the {region} region, {_day(month, 1).split(' ', 1)[1]}."))
-            for step, day in zip((2, 3) if real else (1, 2, 3), (5, 10, 15)):
-                to = chain.get("to_month") if step == 3 else None
+                    _words(rng, f"{name} for the {region} region, {_day(month, 1).split(' ', 1)[1]}."), name=name)
+            steps = range(2 if real else 1, (2 if real else 1) + chain["links"])
+            for step, day in zip(steps, (5, 10, 15, 20)):
+                to = chain.get("to_month") if step == steps[-1] else None
                 lead = f"{_day(previous, day)}. {name}, {region}, {_day(month, 1)[2:]}."
                 if to:
                     lead += f" Moved to {_day(to, 1)[2:]}."
@@ -202,7 +206,7 @@ def _drafts(data):
                     | {"region": there[0], "month": there[1]})
         if s["class"] == "documented":
             causes[ref] = "A temporary named ordering programme applied to records."
-        for _ in range(matter):
+        for _ in range(s["documents"]["other_matter"]):
             plain("other_matter", ref, region, month)
         plain("other_time", ref, region, next(m for m in months if (region, m) not in cells))
         plain("other_region", ref, next(r for r in cc.REGIONS if (r, month) not in cells), month)
@@ -219,19 +223,14 @@ def _drafts(data):
         lines = "".join(f"\nperiod {n}: {m}" for n, m in cal["periods"].items())
         add("reference", None, None, None, _words(rng, f"For {cal['trading_years']}. {note}{lines}\n\n"))
 
-    free = [(r, m) for m in months for r in cc.REGIONS if (r, m) not in cells]
-    for region, month in [cell for cell in free[:60] for _ in range(2)]:
-        add("background", None, [region], cc.month_window(month), _words(rng))
-    for y in cc.YEARS:
-        add("background", None, None, {"start": f"{y}-01-01", "end": f"{y}-12-31"}, _words(rng))
-    for _ in range(28):
-        add("background", None, None, None, _words(rng))
-    for i in range(44):
-        add("background", None, [cc.REGIONS[i % 5]], {"start": "2019-01-01", "end": "2019-03-31"}, _words(rng))
-    for role, need in cc.MIN_WITH_WORD.items():
-        for d in [d for d in docs if d["role"] == role][:need]:
-            d["text"] += " Orders, an item, prices, the channel and customers."
-    return [{"file": f"d{i}.txt", **d} for i, d in enumerate(docs)], causes
+    for batch in data["batches"]:
+        for e in batch["background"]:
+            add("background", None, e["regions"], e["time_window"],
+                _words(rng) + " " + " ".join(e["words"]), file=f"{e['id']}.txt")
+        mine = [d for d in docs if d["role"] == "other_matter" and batch_of[d["slot"]] == batch["batch"]]
+        if mine:
+            mine[0]["text"] += " Orders, an item, prices, the channel and customers."
+    return [{"file": f"d{i}.txt"} | d for i, d in enumerate(docs)], causes
 
 
 @pytest.fixture(scope="module")
@@ -287,7 +286,9 @@ def test_a_whole_formal_corpus_from_drafts_to_truth(plan, writer, drafts, tmp_pa
     slot_of = {s["id"]: ref for ref, s in dq.refs(plan).items()}
     for t in truth:
         proof = Counter(role_of[d["doc_id"]]["role"] for d in t["evidence_docs"])
-        assert proof == {"chain_applied": {"evidence": 1, "chain": 2}, "indirect": {"indirect": 1}}.get(t["form"], {})
+        links = Counter(bool(r["real"]) for r in roles if r["role"] == "chain" and r["slot"] == slot_of[t["event_id"]])
+        assert proof == {"chain_applied": {"evidence": 1, "chain": links[True]},
+                         "indirect": {"indirect": 1}}.get(t["form"], {})
         assert all(role_of[d["doc_id"]].get("real", True) for d in t["evidence_docs"])
         assert ("cause" in t) == (t["class"] == "documented") == bool(proof)
         assert {role_of[d["doc_id"]]["role"] for d in t["distractor_docs"]} == set(dq.DISTRACTOR_ROLES)
@@ -296,7 +297,7 @@ def test_a_whole_formal_corpus_from_drafts_to_truth(plan, writer, drafts, tmp_pa
         chain = sorted((r for r in roles if r["role"] == "chain" and not r["real"]
                         and r["slot"] == slot_of[t["event_id"]]), key=lambda r: r["step"])
         assert bool(chain) == t["form"].startswith("chain_")
-        assert void == {r["doc_id"] for r in chain[:-1]} and len(void) == (2 if chain else 0)
+        assert void == {r["doc_id"] for r in chain[:-1]} and len(void) == (len(chain) - 1 if chain else 0)
         assert all(d["source_file"] == d["doc_id"] + ".txt" for d in t["void_docs"])
         assert not void & {d["doc_id"] for d in t["evidence_docs"] + t["distractor_docs"]}
 
@@ -403,3 +404,172 @@ def test_a_text_copied_from_the_development_set_is_found():
     text = next(iter(sorted((_EB2 / "dev_hard3" / "corpus").glob("*.txt")))).read_text(encoding="utf-8")
     assert fq.copied([{"role": "other_matter", "text": text + " x"}]) == 1
     assert fq.copied([{"role": "other_matter", "text": _words(random.Random(2))}]) == 0
+
+
+# -- batches, a trial of a few slots, and the two directories -----------------
+
+_TRIAL = ["s19", "s24", "s61", "s62", "s74"]
+
+
+def test_the_full_set_is_allotted_and_batched(writer):
+    rows, plan_ = writer["slots"], writer["batches"]
+    by_ref = {r["ref"]: r for r in rows}
+    assert sorted(ref for b in plan_ for ref in b["slots"]) == sorted(by_ref)
+    assert [b["batch"] for b in plan_] == list(range(1, len(plan_) + 1))
+    assert [b["reference"] for b in plan_] == [4] + [0] * (len(plan_) - 1)
+    for b in plan_:
+        size = b["reference"] + len(b["background"]) + sum(
+            sum(by_ref[r]["documents"].values()) + sum(c["links"] for c in by_ref[r].get("chains", []))
+            for r in b["slots"])
+        assert size <= fq.BATCH_AT_MOST
+    for row in rows:
+        counts = row["documents"]
+        assert 2 <= counts.get("evidence", 0) + counts["other_matter"] <= 4 and counts["other_matter"] >= 1
+    entries = [e for b in plan_ for e in b["background"]]
+    assert len(entries) == 200 == len({e["id"] for e in entries})
+    low, high = (sum(x[i] for x in fq.writing_load(writer).values()) for i in (0, 1))
+    assert low <= sum(fq.planned(writer).values()) <= high
+
+
+@pytest.fixture(scope="module")
+def trial(plan):
+    return fq.slot_data(plan, _trial_refs(plan), 6)
+
+
+def _trial_refs(plan):
+    by_ref = dq.refs(plan)
+    wanted, out = [("chain_applied"), "chain_not_applied", "chain_not_applied", "indirect", None], []
+    for form in wanted:
+        out.append(next(r for r, s in by_ref.items() if s.get("form") == form and r not in out))
+    return out
+
+
+def test_a_trial_holds_its_slots_as_the_full_set_does(plan, writer, trial):
+    full = {r["ref"]: r for r in writer["slots"]}
+    assert trial["subset"] and all(r == full[r["ref"]] for r in trial["slots"]) and len(trial["slots"]) == 5
+    assert trial["reference"] == writer["reference"] and len(trial["batches"]) == 2
+    assert sum(len(b["background"]) for b in trial["batches"]) == 6
+    with pytest.raises(ValueError):
+        fq.slot_data(plan, ["s99"], 6)
+
+
+def _batch_of(doc, data):
+    if doc["role"] == "reference":
+        return 1
+    if doc["role"] == "background":
+        return next(b["batch"] for b in data["batches"] for e in b["background"] if f"{e['id']}.txt" == doc["file"])
+    return next(b["batch"] for b in data["batches"] if doc["slot"] in b["slots"])
+
+
+def _save(folder, docs, causes):
+    folder.mkdir(exist_ok=True)
+    for d in docs:
+        (folder / d["file"]).write_text(d["text"], encoding="ascii")
+    (folder / "manifest.jsonl").write_text(
+        "".join(json.dumps({k: v for k, v in d.items() if k != "text"}) + "\n" for d in docs))
+    (folder / "causes.json").write_text(json.dumps(causes))
+
+
+def test_a_trial_written_in_batches_resumed_and_carried_to_the_truth(plan, trial, tmp_path, capsys):
+    subset = [r["ref"] for r in trial["slots"]]
+    home = tmp_path / "writer"
+    fq.writer_package(trial, home)
+    assert sorted(p.name for p in home.iterdir()) == ["BRIEF.md", "check_corpus.py", "slot_data.json"]
+    with pytest.raises(ValueError):
+        fq.writer_package(trial, home)
+    docs, causes = _drafts(trial)
+    first = [d for d in docs if _batch_of(d, trial) == 1]
+    args = ["--drafts", str(home / "drafts"), "--slots", str(home / "slot_data.json")]
+
+    def run(*more):
+        # as the writer runs it: the copied script, on its own
+        out = subprocess.run([sys.executable, "check_corpus.py", "--drafts", "drafts", "--slots", "slot_data.json",
+                              *more], cwd=home, capture_output=True, text=True)
+        return out.returncode, out.stdout
+
+    code, said = run("--status")
+    assert code == 0 and "next: batch 1" in said and "reference documents: 0 of 4" in said
+    assert run("--batch", "2")[0] == 1
+
+    # cut off: half of batch 1, one file without its line and half a line
+    _save(home / "drafts", first[: len(first) // 2], {})
+    (home / "drafts" / "stray.txt").write_text("cut")
+    with (home / "drafts" / "manifest.jsonl").open("a") as f:
+        f.write('{"file": "zz.t')
+    code, said = run("--status")
+    assert code == 0 and "stray.txt: no line" in said and "not a whole entry" in said and "next: batch 1" in said
+    code, said = run("--batch", "1", "--done")
+    assert code == 1 and not (home / "progress.json").exists()
+
+    (home / "drafts" / "stray.txt").unlink()
+    _save(home / "drafts", first, {r: c for r, c in causes.items() if r in trial["batches"][0]["slots"]})
+    code, said = run("--batch", "1")
+    assert code == 0 and "not failures" in said and not (home / "progress.json").exists(), said
+    assert run("--batch", "1", "--done")[0] == 0
+    assert json.loads((home / "progress.json").read_text())["done"] == [1]
+    names = (home / "names.txt").read_text().splitlines()
+    assert names == sorted({d["name"] for d in first if d.get("name")}) and names
+    code, said = run("--status")
+    assert "next: batch 2" in said
+
+    _save(home / "drafts", docs, causes)
+    assert run("--batch", "2", "--done")[0] == 0
+    assert "every batch is recorded" in run("--status")[1]
+    code, said = run("--out", "out")
+    assert code == 0, said
+    assert cc.main(["--built", str(home / "out"), "--slots", str(home / "slot_data.json")]) == 0
+
+    review = tmp_path / "review"
+    assert fq.review_package(home / "out", trial, review) == len(docs)
+    assert sorted(p.name for p in review.iterdir()) == ["REVIEW_BRIEF.md", "causes.json", "documents",
+                                                        "slot_data.json"]
+    shown = json.loads((review / "slot_data.json").read_text())
+    assert set(shown) == {"reference", "slots"} and not re.search(r'"(documents|links|batches)"', json.dumps(shown))
+
+    (tmp_path / "plan.json").write_text(json.dumps(plan))
+    capsys.readouterr()
+    assert fq.main(["--plan", str(tmp_path / "plan.json"), "--out", str(tmp_path / "set"), "--subset",
+                    ",".join(subset), "--background", "6", "--written", str(home / "out")]) == 0
+    printed = capsys.readouterr().out
+    assert not _LEAKS.search(printed)
+    truth = [json.loads(x) for x in (tmp_path / "set" / "truth.jsonl").read_text().splitlines()]
+    events = {t["event_id"] for t in truth}
+    assert events == {s["id"] for r, s in dq.refs(plan).items() if r in subset}
+    assert {t["form"] for t in truth} == {"chain_applied", "chain_not_applied", "indirect", "no_change"}
+    assert fq.main(["--drafts", str(home / "drafts")]) == 0
+
+
+@pytest.mark.parametrize("damage,expected", [
+    ("name_twice", "belongs to another programme"), ("name_used", "uses the name"),
+    ("no_name", "manifest keys"), ("terms", "mean another region and month"), ("count", "other_matter, found"),
+    ("labels", "its labels are those"), ("words", "uses the words"), ("later", "belongs to a later batch"),
+])
+def test_batch_violations(trial, damage, expected):
+    docs, causes = _drafts(trial)
+    assert cc.batch_problems(docs, causes, trial, 2) == []
+    other = [d for d in docs if d["role"] == "other_time"]
+    matter = next(d for d in docs if d["role"] == "other_matter")
+    if damage == "name_twice":
+        other[1]["text"] += " " + other[0]["name"]
+        other[1]["name"] = other[0]["name"]
+    elif damage == "name_used":
+        matter["text"] += " " + other[0]["name"]
+    elif damage == "no_name":
+        del other[0]["name"]
+    elif damage == "terms":
+        look = next(d for d in docs if d["role"] == "look_alike")
+        look["terms"] = {**look["terms"], "region": next(r for r in cc.REGIONS if r != look["terms"]["region"])}
+    elif damage == "count":
+        docs.remove(matter)
+    elif damage in ("labels", "words"):
+        entry = next(e for b in trial["batches"] for e in b["background"] if e["words"])
+        back = next(d for d in docs if d["file"] == f"{entry['id']}.txt")
+        if damage == "labels":
+            back["regions"] = ["East"] if back["regions"] != ["East"] else ["West"]
+        else:
+            back["text"] = _words(random.Random(9))
+    if damage == "later":
+        problems = cc.batch_problems(docs, causes, trial, 1)
+    else:
+        problems = cc.batch_problems(docs, causes, trial, 2)
+    assert any(expected in p for p in problems), problems

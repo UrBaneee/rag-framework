@@ -21,6 +21,13 @@ The corpus is checked again as a whole, and its new documents are compared with
 every development corpus: none may be nearly the same text. With ``--data`` each
 localization answer must be the largest deviation on the table.
 
+The writer works in batches (``batches`` in the slot data: at most 40
+documents, each slot whole in one, the background labels given). ``--package``
+makes the writer's directory, ``--review`` the reviewer's from the writer's
+``out/``, ``--drafts`` counts drafts that are nearly a development document
+(the writer's own check cannot, having none). A trial of a few slots:
+``--subset s04,s07 --background 10`` with the same plan at every step.
+
 Everything printed is pass or fail and counts. ``--show`` prints what failed,
 which names events, regions and months: for the isolated session only.
 
@@ -28,10 +35,10 @@ Order of work for the isolated session that builds the set:
 
 1. ``event_slots.py --split test --seed <plan seed> --table-seed <base seed> --out <plan dir>``
 2. ``formal_questions.py --plan <plan dir>/plan.json --out <set dir>``
-3. The writer, alone in a directory with ``writing/BRIEF.md``,
-   ``writing/check_corpus.py`` and ``<set dir>/slot_data.json``.
-4. The reviewer, alone with ``writing/REVIEW_BRIEF.md``, the ``corpus/`` of the
-   writer's ``out/`` as ``documents/``, ``slot_data.json`` and ``causes.json``.
+3. ``formal_questions.py ... --package <writer dir>``; writer sessions, each
+   alone in that directory, until the final check passes.
+4. ``formal_questions.py ... --written <writer dir>/out --review <review dir>``;
+   the reviewer, alone in that directory.
 5. ``writing/check_corpus.py --drafts <writer>/drafts --slots <set dir>/slot_data.json
    --pool dev --out <corpus dir> --redact``
 6. ``formal_questions.py --plan <plan dir>/plan.json --out <set dir>
@@ -48,6 +55,7 @@ import calendar
 import hashlib
 import json
 import random
+import shutil
 import sys
 from collections import Counter
 from pathlib import Path
@@ -65,6 +73,13 @@ import formal_terms  # noqa: E402
 ENDINGS = ("cancelled", "moved", "restored_withdrawn")
 DEV_CORPORA = tuple(_HERE / name for name in ("dev", "dev_hard", "dev_hard2", "dev_hard3"))
 MOVE_AT_MOST = 6  # months
+BATCH_AT_MOST = 40  # documents
+BATCH_SLOTS_AT_MOST = 30  # of them for slots and tables; the rest is background
+#: Background documents of the whole set by kind of label, and how many of them
+#: take the form of a programme.
+BACKGROUND_KINDS = {"pair": 40, "single": 40, "year": 8, "untimed": 22, "quarter_region": 30, "quarter_all": 20}
+BACKGROUND_SCHEMES = 15
+WORD_DOCUMENTS = 24  # background documents that must use each shared word
 
 
 def _later(month: str, n: int) -> str:
@@ -149,8 +164,86 @@ def _look_alikes(event: Mapping, terms: Mapping, cells: set, used: set, rng: ran
     return out
 
 
-def slot_data(plan: Mapping) -> dict:
-    """The writer's slot data. The same plan gives the same data."""
+def allot(rows: list[dict], rng: random.Random) -> None:
+    """How many documents each slot gets, drawn the same way for every kind of
+    slot (within the writing rules' ranges), so that a count tells nothing."""
+    for row in rows:
+        own = rng.choice((2, 3, 4))  # evidence and other_matter
+        counts = {}
+        for chain in row.get("chains", []):
+            chain["links"] = rng.choice((2, 3) if chain.get("real") else (3, 4))
+        if row["class"] == "documented" and "chains" in row:
+            counts["evidence"] = 1
+        counts["other_matter"] = own - counts.get("evidence", 0)
+        counts |= {"other_time": 1, "other_region": 1}
+        if "indirect" in row:
+            counts |= {"indirect": 1, "look_alike": len(row["indirect"]["look_alikes"])}
+        row["documents"] = counts
+
+
+def _window(first: str, last: str) -> dict:
+    return {"start": f"{first}-01", "end": check_corpus.month_window(last)["end"]}
+
+
+def background_entries(kinds: Mapping[str, int], cells: set, rng: random.Random) -> list[dict]:
+    """The labels of the background documents. ``pair``: two documents each on a
+    region-month that is no slot; ``single``: one each on any other region-month."""
+    months = [f"{y}-{m:02d}" for y in check_corpus.YEARS for m in range(1, 13)]
+    every = [(r, m) for m in months for r in check_corpus.REGIONS]
+    quarters = [(months[i], months[i + 2]) for i in range(0, len(months), 3)]
+    pairs = rng.sample([c for c in every if c not in cells], kinds["pair"])
+    singles = rng.sample([c for c in every if c not in pairs], kinds["single"])
+    out = [([r], _window(m, m)) for r, m in pairs + pairs + singles]
+    out += [(None, _window(f"{y}-01", f"{y}-12")) for y in list(check_corpus.YEARS)[:kinds["year"]]]
+    out += [(None if i % 2 else [rng.choice(check_corpus.REGIONS)], None) for i in range(kinds["untimed"])]
+    out += [([check_corpus.REGIONS[i % 5]], _window(*rng.choice(quarters))) for i in range(kinds["quarter_region"])]
+    out += [(None, _window(*rng.choice(quarters))) for _ in range(kinds["quarter_all"])]
+    rng.shuffle(out)
+    entries = [{"id": f"b{i:03d}", "regions": regions, "time_window": window, "words": [], "scheme": False}
+               for i, (regions, window) in enumerate(out, 1)]
+    n = len(entries)
+    for word in check_corpus.SHARED_WORDS:
+        for e in rng.sample(entries, min(n, round(WORD_DOCUMENTS * n / 200))):
+            e["words"].append(word)
+    for e in rng.sample(entries, max(1, round(BACKGROUND_SCHEMES * n / 200))):
+        e["scheme"] = True
+    return entries
+
+
+def batches(rows: list[dict], entries: list[dict], rng: random.Random) -> list[dict]:
+    """Slots in a drawn order, each whole in one batch; the reference documents
+    in the first; the background spread over all."""
+    def size(row):
+        return sum(row["documents"].values()) + sum(c["links"] for c in row.get("chains", []))
+
+    order = rng.sample(rows, len(rows))
+    out, used = [{"slots": [], "reference": 4}], 4
+    for row in order:
+        if used + size(row) > BATCH_SLOTS_AT_MOST:
+            out.append({"slots": [], "reference": 0})
+            used = 0
+        out[-1]["slots"].append(row["ref"])
+        used += size(row)
+    by_ref = {r["ref"]: r for r in rows}
+    total = [b["reference"] + sum(size(by_ref[r]) for r in b["slots"]) for b in out]
+    for b in out:
+        b["background"] = []
+    for entry in entries:  # always to the smallest batch
+        i = min(range(len(out)), key=lambda k: total[k])
+        if total[i] >= BATCH_AT_MOST:
+            out.append({"slots": [], "reference": 0, "background": []})
+            total.append(0)
+            i = len(out) - 1
+        out[i]["background"].append(entry)
+        total[i] += 1
+    return [{"batch": i} | b for i, b in enumerate(out, 1)]
+
+
+def slot_data(plan: Mapping, subset: list[str] | None = None, background: int | None = None) -> dict:
+    """The writer's slot data. The same plan gives the same data.
+
+    ``subset``: a trial with these slots only, with ``background`` background
+    documents; each chosen slot is as in the full set."""
     if plan["split"] != "test" or len(plan["no_change"]) != event_slots.COUNTS["test"]["no_change"]:
         raise ValueError("a complete test plan is needed")
     rng = random.Random(f"design:{plan['seed']}:{plan['attempt']}")
@@ -173,7 +266,22 @@ def slot_data(plan: Mapping) -> dict:
             row["indirect"] = formal_terms.term(plan["terms"], s["region"], s["month"]) | {
                 "measure": s["metric"], "direction": s["direction"],
                 "look_alikes": _look_alikes(s, plan["terms"], cells, used, rng)}
-    return {"format": check_corpus.FORMAL_FORMAT, "reference": reference(plan["terms"]), "slots": rows}
+    seed = f"{plan['seed']}:{plan['attempt']}"
+    allot(rows, random.Random(f"counts:{seed}"))
+    kinds = BACKGROUND_KINDS
+    out = {"format": check_corpus.FORMAL_FORMAT, "reference": reference(plan["terms"])}
+    if subset is not None:
+        if not subset or set(subset) - {r["ref"] for r in rows} or background is None or background < 6:
+            raise ValueError("a trial names slots of the plan and at least six background documents")
+        rows = [r for r in rows if r["ref"] in subset]
+        pairs = max(1, background // 5)
+        kinds = {"pair": pairs, "single": background - 2 * pairs - 3, "year": 1, "untimed": 1,
+                 "quarter_region": 1, "quarter_all": 0}
+        out["subset"] = True
+    entries = background_entries(kinds, cells, random.Random(f"background:{seed}"))
+    out["batches"] = batches(rows, entries, random.Random(f"batches:{seed}"))
+    out["slots"] = rows
+    return out
 
 
 def void_documents(links: list[Mapping]) -> list[str]:
@@ -183,14 +291,18 @@ def void_documents(links: list[Mapping]) -> list[str]:
     return sorted(r["doc_id"] for r in void[:-1])
 
 
-def build(plan: Mapping, causes: Mapping[str, str], roles: list[Mapping]) -> tuple[list, list[dict]]:
-    """``(specs, truth rows)`` of the finished corpus."""
+def build(plan: Mapping, causes: Mapping[str, str], roles: list[Mapping],
+          subset: list[str] | None = None) -> tuple[list, list[dict]]:
+    """``(specs, truth rows)`` of the finished corpus, or of a trial's slots."""
     by_ref = dev_questions.refs(plan)
     ref_of = {s["id"]: ref for ref, s in by_ref.items()}
-    documented = {ref for ref, s in by_ref.items() if s["type"] == "documented"}
+    chosen = set(by_ref) if subset is None else set(subset)
+    documented = {ref for ref, s in by_ref.items() if s["type"] == "documented" and ref in chosen}
     if set(causes) != documented:
         raise ValueError("causes must be given for exactly the documented slots")
     specs, rows = dev_questions.build(plan)
+    kept = [(s, r) for s, r in zip(specs, rows) if ref_of[r["event_id"]] in chosen]
+    specs, rows = [s for s, _ in kept], [r for _, r in kept]
     truth = []
     for row in rows:
         ref = ref_of[row["event_id"]]
@@ -232,7 +344,8 @@ def copied(docs: list[Mapping], corpora=DEV_CORPORA) -> int:
 
 def read_written(folder: Path, writer: Mapping) -> tuple[dict, list[dict]]:
     """``(causes, documents with their roles)`` of a finished corpus, after checking it as a whole."""
-    number, problems = check_corpus._finished(folder, writer["slots"], writer["reference"])
+    number, problems = check_corpus._finished(folder, writer["slots"], writer["reference"],
+                                              not writer.get("subset"))
     if problems:
         raise ValueError(f"the corpus has {len(problems)} problems: " + "; ".join(problems))
     docs, causes = check_corpus.read_base(folder)
@@ -253,7 +366,8 @@ def writing_load(writer: Mapping) -> dict[str, tuple[int, int]]:
         "chain links": (2 * real + 3 * (len(chains) - real), 3 * real + 4 * (len(chains) - real)),
         "indirect and look_alike": (indirect + looks, indirect + looks),
         "reference": (4, 4),
-        "background": check_corpus.BACKGROUND,
+        "background": check_corpus.BACKGROUND if not writer.get("subset") else (
+            (sum(len(b["background"]) for b in writer["batches"]),) * 2),
     }
     if evidence:
         raise ValueError("a documented slot without a form")
@@ -273,14 +387,73 @@ def _write_jsonl(path: Path, rows) -> None:
     path.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
 
 
+def planned(writer: Mapping) -> Counter:
+    """Documents by role as allotted."""
+    out = Counter()
+    for row in writer["slots"]:
+        out.update(row["documents"])
+        out["chain"] += sum(c["links"] for c in row.get("chains", []))
+    out["reference"] = sum(b["reference"] for b in writer["batches"])
+    out["background"] = sum(len(b["background"]) for b in writer["batches"])
+    return out
+
+
+def _empty(folder: Path) -> None:
+    if folder.exists() and any(folder.iterdir()):
+        raise ValueError("the directory is not empty")
+    folder.mkdir(parents=True, exist_ok=True)
+
+
+def writer_package(writer: Mapping, folder: Path) -> None:
+    """The writer's directory: the brief, the check and the slot data, nothing else."""
+    _empty(folder)
+    for name in ("BRIEF.md", "check_corpus.py"):
+        shutil.copyfile(_HERE / "writing" / name, folder / name)
+    (folder / "slot_data.json").write_text(json.dumps(writer, indent=1) + "\n", encoding="utf-8")
+
+
+def review_package(written: Path, writer: Mapping, folder: Path) -> int:
+    """The reviewer's directory from the writer's ``out/``: what REVIEW_BRIEF.md names."""
+    _empty(folder)
+    shutil.copyfile(_HERE / "writing" / "REVIEW_BRIEF.md", folder / "REVIEW_BRIEF.md")
+    shutil.copytree(written / "corpus", folder / "documents")
+    slots = [{k: v for k, v in row.items() if k != "documents"} for row in writer["slots"]]
+    for row in slots:
+        if "chains" in row:
+            row["chains"] = [{k: v for k, v in c.items() if k != "links"} for c in row["chains"]]
+    (folder / "slot_data.json").write_text(
+        json.dumps({"reference": writer["reference"], "slots": slots}, indent=1) + "\n", encoding="utf-8")
+    shutil.copyfile(written / "causes.json", folder / "causes.json")
+    return len(list((folder / "documents").iterdir()))
+
+
 def _run(args) -> list[str]:
+    if args.drafts:
+        docs = [{"role": "draft", "text": p.read_text(encoding="utf-8")} for p in sorted(args.drafts.glob("*.txt"))]
+        found = copied(docs)
+        if found:
+            raise ValueError(f"{found} drafts are nearly the same as a development document")
+        return [f"drafts compared with the development corpora: {len(docs)}, none nearly the same"]
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
-    writer = slot_data(plan)
+    subset = args.subset.split(",") if args.subset else None
+    writer = slot_data(plan, subset, args.background)
     args.out.mkdir(parents=True, exist_ok=True)
     given = args.out / "slot_data.json"
     if given.exists() and json.loads(given.read_text(encoding="utf-8")) != writer:
         raise ValueError("the slot data in --out is not this plan's")
     given.write_text(json.dumps(writer, indent=1) + "\n", encoding="utf-8")
+    if args.package:
+        writer_package(writer, args.package)
+        roles = planned(writer)
+        return [f"writer's directory made; documents allotted: {sum(roles.values())}"] + [
+            f"{k}: {n}" for k, n in sorted(roles.items())] + [
+            "batches: " + ", ".join(str(b["reference"] + len(b["background"]) + sum(
+                sum(r["documents"].values()) + sum(c["links"] for c in r.get("chains", []))
+                for r in writer["slots"] if r["ref"] in b["slots"])) for b in writer["batches"])]
+    if args.review:
+        if not args.written:
+            raise ValueError("--review needs --written")
+        return [f"reviewer's directory made: {review_package(args.written, writer, args.review)} documents"]
     if not args.written:
         load = writing_load(writer)
         low, high = (sum(x[i] for x in load.values()) for i in (0, 1))
@@ -290,7 +463,7 @@ def _run(args) -> list[str]:
     found = copied(docs)
     if found:
         raise ValueError(f"{found} documents are nearly the same as a development document")
-    specs, truth = build(plan, causes, docs)
+    specs, truth = build(plan, causes, docs, subset)
     if args.data:
         dev_questions.check_localization(specs, truth, args.data)
     (args.out / "question_specs.jsonl").write_text(
@@ -301,12 +474,19 @@ def _run(args) -> list[str]:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--plan", required=True, type=Path)
-    ap.add_argument("--out", required=True, type=Path)
+    ap.add_argument("--plan", type=Path)
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--written", type=Path, help="the finished corpus, public pool included")
     ap.add_argument("--data", type=Path, help="with --written: the table the localization answers are checked on")
+    ap.add_argument("--subset", help="a trial: comma-separated slots of the plan")
+    ap.add_argument("--background", type=int, help="with --subset: how many background documents")
+    ap.add_argument("--package", type=Path, help="also make the writer's directory here")
+    ap.add_argument("--review", type=Path, help="with --written: make the reviewer's directory here")
+    ap.add_argument("--drafts", type=Path, help="only count drafts that are nearly a development document")
     ap.add_argument("--show", action="store_true", help="on failure, say what failed (names slots)")
     args = ap.parse_args(argv)
+    if not args.drafts and not (args.plan and args.out):
+        ap.error("--plan and --out, or --drafts")
     if args.data and not args.written:
         ap.error("--data needs --written")
     try:

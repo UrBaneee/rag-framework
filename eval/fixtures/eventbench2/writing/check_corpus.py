@@ -43,6 +43,21 @@ or name.
     python3 check_corpus.py --drafts drafts --slots slot_data.json --out out --pool <public corpus>
     python3 check_corpus.py --built out --slots slot_data.json --redact
 
+The formal set is written in batches (``batches`` in its slot data), each by
+whoever is there to write it:
+
+    python3 check_corpus.py --drafts drafts --slots slot_data.json --status
+    python3 check_corpus.py --drafts drafts --slots slot_data.json --batch 3
+    python3 check_corpus.py --drafts drafts --slots slot_data.json --batch 3 --done
+
+``--status`` says which batch is next and what of it is there. ``--batch N``
+checks everything written up to batch N: every document, the counts the slot
+data gives its slots, the chains, the internal terms and the names. What only
+the whole set can show is printed as progress. ``--done`` records the batch in
+``progress.json`` and the names in ``names.txt``; a batch is checked only when
+those before it are recorded. Slot data marked ``subset`` (a trial) holds a few
+slots: the final check then shows the whole-set figures without failing on them.
+
 ``--base`` adds the drafts to a finished corpus: its documents, ids and causes
 are kept, ``drafts/`` needs no ``causes.json``, the new ids are unused ones, and
 the combined corpus is checked as a whole.
@@ -75,6 +90,8 @@ ROLES = ("evidence", "other_matter", "other_time", "other_region", *VOID_ROLES, 
 EXTRA_KEYS = {"void_notice": ("name",), "void_record": ("name",), "chain": ("name", "step", "real"),
               "indirect": ("name", "terms"), "look_alike": ("name", "terms")}
 NO_SLOT = ("background", "reference")
+#: Formal set: these also give their programme's name, so that names stay apart.
+FORMAL_NAMED = ("evidence", "other_time", "other_region")
 LENGTH = {role: (120, 300) for role in ROLES} | {role: (100, 300) for role in ("background", "chain", "reference")}
 BACKGROUND = (190, 210)
 BURIED_LENGTH = (250, 300)  # a void record that hides its statement among other matters
@@ -263,6 +280,47 @@ def _term_problem(d: dict, slot: dict, slot_cells: set) -> str | None:
     return None
 
 
+def resolve(reference: dict, group, year, period) -> tuple[str, str] | None:
+    """The region and month that the reference tables give these terms."""
+    change = int(reference["directories"][1]["in_force_from"].split()[-1])
+    for i, calendar_ in enumerate(reference["calendars"]):
+        if (i == 0) != (isinstance(year, int) and 2017 <= year <= 2020):
+            continue
+        name = calendar_["periods"].get(str(period))
+        if name is None:
+            return None
+        month = _MONTH_NAMES.index(name) + 1
+        first = _MONTH_NAMES.index(calendar_["periods"]["1"]) + 1
+        real = year - (month >= first) if i == 0 else year + (month < first)
+        groups = reference["directories"][real >= change]["supply_groups"]
+        return (groups[str(group)], f"{real}-{month:02d}") if str(group) in groups else None
+    return None
+
+
+def _programme_names(docs: list[dict]) -> list[str]:
+    """Formal set: a name belongs to one programme, and no other document uses it."""
+    problems, owners = [], {}
+    for d in docs:
+        if d["role"] in (*FORMAL_NAMED, "chain", *TERM_ROLES):
+            name = d.get("name")
+            if not isinstance(name, str) or not name.strip():
+                problems.append(f"{d['file']}: name is the programme's name")
+                continue
+            if not _names(d["text"], name):
+                problems.append(f"{d['file']}: the text must name its programme, {name!r}")
+            owners.setdefault(" ".join(name.split()).lower(), []).append(d)
+    for name, mine in owners.items():
+        one = len(mine) == 1 or (len({d["slot"] for d in mine}) == 1
+                                 and all(d["role"] in ("evidence", "chain") for d in mine))
+        if not one:
+            problems.append(f"{mine[1]['file']}: the name {name!r} belongs to another programme, {mine[0]['file']}")
+            continue
+        for d in docs:
+            if d not in mine and _names(d["text"], name):
+                problems.append(f"{d['file']}: uses the name {name!r} of the programme of {mine[0]['file']}")
+    return problems
+
+
 def _form_counts(docs: list[dict], by_ref: dict) -> list[str]:
     """Counts, order and names for the chains and the documents in internal terms."""
     problems = []
@@ -439,17 +497,22 @@ def _shingles(text: str) -> set:
 
 
 def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict | None = None,
-          pools: int = 1) -> list[str]:
+          pools: int = 1, only: set | None = None, whole: bool = True,
+          tables: bool = True) -> list[str]:
     """``docs``: manifest rows with ``text`` added. Returns the problems found.
 
     ``reference``: the formal set's tables, which also turns on its rules.
     ``pools``: how many background pools the documents hold; the limits on
     background documents are per pool.
+    ``only``: the slots written so far, whose counts and chains are checked;
+    ``whole``: whether the rules on the set as a whole are; ``tables``: whether
+    the reference documents are due.
     """
     problems: list[str] = []
     by_ref = {s["ref"]: s for s in slots}
     slot_cells = {(s["region"], s["month"]) for s in slots}
-    documented = {s["ref"] for s in slots if s["class"] == "documented"}
+    documented = {s["ref"] for s in slots if s["class"] == "documented" and (only is None or s["ref"] in only)}
+    due = {ref: s for ref, s in by_ref.items() if only is None or ref in only}
     usable = []
     for d in docs:
         name, role, slot = d.get("file"), d.get("role"), d.get("slot")
@@ -458,6 +521,8 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
             problems.append(f"{name}: {message}")
 
         extra = EXTRA_KEYS.get(role, ())
+        if reference and role in FORMAL_NAMED:
+            extra = ("name",)
         if set(d) != {"file", "role", "slot", "regions", "time_window", "text", *extra}:
             bad("manifest keys are file, role, slot, regions, time_window" + "".join(f", {k}" for k in extra))
             continue
@@ -539,7 +604,7 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
                 bad("other_region is another region, the slot's month, and not a slot itself")
 
     count = Counter((d["slot"], d["role"]) for d in usable if d["slot"])
-    for ref, s in by_ref.items():
+    for ref, s in due.items():
         evidence, matter = count[ref, "evidence"], count[ref, "other_matter"]
         if ref in documented and "indirect" not in s and not 1 <= evidence <= 3:
             problems.append(f"{ref}: a documented slot has 1-3 evidence documents")
@@ -549,7 +614,7 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
             if count[ref, role] != 1:
                 problems.append(f"{ref}: exactly one {role} document")
 
-    for ref, s in by_ref.items():
+    for ref, s in due.items():
         if "void" not in s:
             continue
         for role in VOID_ROLES:
@@ -566,12 +631,20 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
             if others:
                 problems.append(f"{ref}: the name {name!r} is also used by {others[0]}")
 
-    problems += _form_counts(usable, by_ref)
+    problems += _form_counts(usable, due)
     if reference:
-        problems += _ending_problems(usable, by_ref) + _reference_problems(usable, reference)
+        problems += _ending_problems(usable, due) + _programme_names(usable)
+        if tables:
+            problems += _reference_problems(usable, reference)
+        for d in usable:
+            terms = d.get("terms")
+            if d["role"] in TERM_ROLES and isinstance(terms, dict) and resolve(
+                    reference, *(terms.get(k) for k in ("group", "year", "period"))) != (
+                    terms.get("region"), terms.get("month")):
+                problems.append(f"{d['file']}: by the reference tables these terms mean another region and month")
     background = [d for d in usable if d["role"] == "background"]
     low, high = BACKGROUND[0] * pools, BACKGROUND[1] * pools
-    if not low <= len(background) <= high:
+    if whole and not low <= len(background) <= high:
         problems.append(f"background: {low}-{high} documents, found {len(background)}")
     cells, covered = Counter(), set()
     for d in background:
@@ -597,14 +670,14 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
             (everywhere > MAX_ALL_REGIONS * pools,
              f"background: {everywhere} for all regions, at most {MAX_ALL_REGIONS * pools}"),
             (missing > 0, f"background: {missing} region-months are covered by no document")):
-        if bad_if:
+        if bad_if and whole:
             problems.append(message)
 
     for role, need in MIN_WITH_WORD.items():
         for word in SHARED_WORDS:
             found = sum(bool(re.search(rf"(?i)\b{word}s?\b", d["text"])) for d in usable if d["role"] == role)
             wanted = need * (pools if role == "background" else 1)
-            if found < wanted:
+            if found < wanted and whole:
                 problems.append(f"{role}: {found} documents use '{word}', need {wanted}")
 
     shingles = [(d["file"], _shingles(d["text"])) for d in usable]
@@ -678,12 +751,14 @@ def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset())
                        "content_sha256": hashlib.sha256(data).hexdigest(),
                        "regions": d["regions"], "time_window": d["time_window"]})
         roles.append({"doc_id": doc_id, "role": d["role"], "slot": d["slot"]}
-                     | {k: d[k] for k in EXTRA_KEYS.get(d["role"], ())})
+                     | {k: d[k] for k in EXTRA_KEYS.get(d["role"], ())}
+                     | ({"name": d["name"]} if d["role"] in FORMAL_NAMED and "name" in d else {}))
     for name, rows in (("labels.jsonl", labels), ("roles.jsonl", roles)):
         (out / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="ascii")
 
 
-def _finished(folder: Path, slots: list[dict], reference: dict | None) -> tuple[int, list[str]]:
+def _finished(folder: Path, slots: list[dict], reference: dict | None,
+              whole: bool = True) -> tuple[int, list[str]]:
     """``(documents, problems)`` of a finished corpus: folder, lists and every rule."""
     docs, causes = read_base(folder)
     present = {p.name for p in (folder / "corpus").iterdir() if not p.name.startswith(".")}
@@ -693,12 +768,186 @@ def _finished(folder: Path, slots: list[dict], reference: dict | None) -> tuple[
         problems.append("corpus/, labels.jsonl and roles.jsonl do not name the same documents")
     background = sum(d["role"] == "background" for d in docs)
     problems += check([{k: v for k, v in d.items() if k != "doc_id"} for d in docs], causes, slots,
-                      reference=reference, pools=2 if background > BACKGROUND[1] else 1)
+                      reference=reference, pools=2 if background > BACKGROUND[1] else 1, whole=whole)
     return len(docs), problems
 
 
+def whole_set_progress(docs: list[dict], data: dict) -> list[str]:
+    """Where the set stands on what only the whole of it can show."""
+    background = [d for d in docs if d.get("role") == "background"]
+    planned = sum(len(b["background"]) for b in data["batches"])
+    total = sum(sum(s["documents"].values()) + sum(c["links"] for c in s.get("chains", []))
+                for s in data["slots"]) + planned + 4
+    cells, covered = Counter(), set()
+    for d in background:
+        regions, window = d["regions"] or list(REGIONS), d["time_window"]
+        if window:
+            covered |= {(r, m) for r in regions for m in months_of(window)}
+            if d["regions"] and len(regions) == 1 and window == month_window(window["start"][:7]):
+                cells[(regions[0], window["start"][:7])] += 1
+
+    def words(role):
+        return ", ".join(f"{w} {sum(bool(re.search(rf'(?i){chr(92)}b{w}s?{chr(92)}b', d['text'])) for d in docs if d.get('role') == role)}"
+                         for w in SHARED_WORDS)
+
+    slot_cells = {(s["region"], s["month"]) for s in data["slots"]}
+    return ["so far in the whole set (not failures):",
+            f"  documents {len(docs)} of {total}; background {len(background)} of {planned}",
+            f"  one-region one-month background {sum(cells.values())}; non-slot region-months with two "
+            f"{sum(n >= 2 for c, n in cells.items() if c not in slot_cells)}",
+            f"  region-months covered {len(covered)} of {len(REGIONS) * len(YEARS) * 12}",
+            f"  background with the shared words: {words('background')}",
+            f"  other_matter with the shared words: {words('other_matter')}"]
+
+
+def _read_drafts(folder: Path) -> tuple[list[dict], dict, list[str]]:
+    """``(documents, causes, problems)`` of drafts/, which may be half written."""
+    problems, rows = [], []
+    manifest = folder / "manifest.jsonl"
+    for i, line in enumerate(manifest.read_text(encoding="utf-8").splitlines() if manifest.exists() else [], 1):
+        try:
+            if line.strip():
+                rows.append(json.loads(line))
+                rows[-1]["file"]
+        except (ValueError, KeyError, TypeError):
+            problems.append(f"manifest.jsonl line {i} is not a whole entry")
+    rows = [r for r in rows if isinstance(r, dict) and "file" in r]
+    listed = [r["file"] for r in rows]
+    on_disk = {p.name for p in folder.glob("*.txt")}
+    if len(set(listed)) != len(listed) or set(listed) != on_disk:
+        for name in sorted(on_disk - set(listed)):
+            problems.append(f"{name}: no line in manifest.jsonl")
+        for name in sorted(set(listed) - on_disk):
+            problems.append(f"{name}: listed in manifest.jsonl but not there")
+        for name, n in sorted(Counter(listed).items()):
+            if n > 1:
+                problems.append(f"{name}: listed {n} times in manifest.jsonl")
+    docs = [{**r, "text": (folder / r["file"]).read_text(encoding="utf-8")}
+            for r in {r["file"]: r for r in rows}.values() if r["file"] in on_disk]
+    causes, path = {}, folder / "causes.json"
+    if path.exists():
+        try:
+            causes = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            problems.append("causes.json is not whole JSON")
+    return docs, causes, problems
+
+
+def _recorded(folder: Path) -> list[int]:
+    path = folder / "progress.json"
+    return json.loads(path.read_text(encoding="utf-8"))["done"] if path.exists() else []
+
+
+def _have_and_want(docs: list[dict], slot: dict) -> list[tuple[str, int, int]]:
+    own = [d for d in docs if d.get("slot") == slot["ref"]]
+    out = [(role, sum(d.get("role") == role for d in own), n) for role, n in slot["documents"].items()]
+    for chain in slot.get("chains", []):
+        real = bool(chain.get("real"))
+        out.append(("chain links, " + ("real" if real else "other"),
+                    sum(d.get("role") == "chain" and d.get("real") is real for d in own), chain["links"]))
+    return out
+
+
+def batch_problems(docs: list[dict], causes: dict, data: dict, number: int) -> list[str]:
+    """Everything written up to batch ``number``."""
+    batches = [b for b in data["batches"] if b["batch"] <= number]
+    refs = {ref for b in batches for ref in b["slots"]}
+    tables = any(b["reference"] for b in batches)
+    by_ref = {s["ref"]: s for s in data["slots"]}
+    entries = {f"{e['id']}.txt": e for b in batches for e in b["background"]}
+    problems = check(docs, {r: c for r, c in causes.items() if r in refs}, data["slots"],
+                     reference=data["reference"], only=refs, whole=False, tables=tables)
+    for d in docs:
+        if d.get("slot") is not None and d["slot"] not in refs:
+            problems.append(f"{d['file']}: belongs to a later batch")
+        if d.get("role") == "reference" and not tables:
+            problems.append(f"{d['file']}: the reference documents belong to a later batch")
+    background = {d["file"]: d for d in docs if d.get("role") == "background"}
+    for name in sorted(set(background) - set(entries)):
+        problems.append(f"{name}: no background entry of the batches so far has this name")
+    for name, entry in entries.items():
+        d = background.get(name)
+        if d is None:
+            problems.append(f"{name}: background document to write")
+            continue
+        if (d.get("regions"), d.get("time_window")) != (entry["regions"], entry["time_window"]):
+            problems.append(f"{name}: its labels are those of the slot data")
+        missing = [w for w in entry["words"] if not re.search(rf"(?i)\b{w}s?\b", d["text"])]
+        if missing:
+            problems.append(f"{name}: uses the words {missing}")
+    for ref in sorted(refs):
+        for what, have, want in _have_and_want(docs, by_ref[ref]):
+            if have != want:
+                problems.append(f"{ref}: {want} {what}, found {have}")
+    last = batches[-1]
+    matter = [d["text"] for d in docs if d.get("role") == "other_matter" and d.get("slot") in last["slots"]]
+    if matter:
+        missing = [w for w in SHARED_WORDS if not any(re.search(rf"(?i)\b{w}s?\b", t) for t in matter)]
+        if missing:
+            problems.append(f"batch {number}: no other_matter document of this batch uses {missing}")
+    return problems
+
+
+def _status(args, data: dict) -> int:
+    docs, _, problems = _read_drafts(args.drafts)
+    done = _recorded(args.drafts.parent)
+    left = [b for b in data["batches"] if b["batch"] not in done]
+    print(f"batches recorded: {len(done)} of {len(data['batches'])}; documents in drafts/: {len(docs)}")
+    if not left:
+        print("every batch is recorded: run the final check")
+        return 0
+    batch = left[0]
+    by_ref = {s["ref"]: s for s in data["slots"]}
+    print(f"next: batch {batch['batch']}")
+    if batch["reference"]:
+        print(f"  reference documents: {sum(d.get('role') == 'reference' for d in docs)} of {batch['reference']}")
+    for ref in batch["slots"]:
+        print(f"  {ref}: " + ", ".join(f"{what} {have}/{want}" for what, have, want in
+                                     _have_and_want(docs, by_ref[ref])))
+    there = {d["file"] for d in docs}
+    missing = [e["id"] for e in batch["background"] if f"{e['id']}.txt" not in there]
+    print(f"  background: {len(batch['background']) - len(missing)} of {len(batch['background'])}"
+          + (f", to write: {' '.join(missing)}" if missing else ""))
+    for line in problems:
+        print(line)
+    return 0
+
+
+def _batch(args, data: dict) -> int:
+    done = _recorded(args.drafts.parent)
+    numbers = [b["batch"] for b in data["batches"]]
+    if args.batch not in numbers or any(n not in done for n in numbers if n < args.batch):
+        print(f"failed: batch {args.batch} is checked only after every batch before it is recorded")
+        return 1
+    docs, causes, problems = _read_drafts(args.drafts)
+    problems += batch_problems(docs, causes, data, args.batch)
+    if not args.redact:
+        print(length_report(docs))
+        print("\n".join(whole_set_progress(docs, data)))
+    if problems:
+        if not args.redact:
+            print("\n".join(problems))
+        print(f"failed: {len(problems)} problems in batch {args.batch}")
+        return 1
+    print(f"passed: batch {args.batch}, {len(docs)} documents so far")
+    if args.done:
+        here = args.drafts.parent
+        (here / "progress.json").write_text(json.dumps(
+            {"done": sorted(set(done) | {args.batch}), "documents": len(docs)}) + "\n", encoding="ascii")
+        names = sorted({d["name"] for d in docs if d.get("name")})
+        (here / "names.txt").write_text("".join(n + "\n" for n in names), encoding="ascii")
+        print("recorded in progress.json and names.txt")
+    return 0
+
+
 def _run(args, ap) -> int:
-    slots, reference = parse_slot_data(json.loads(args.slots.read_text(encoding="utf-8")))
+    data = json.loads(args.slots.read_text(encoding="utf-8"))
+    slots, reference = parse_slot_data(data)
+    whole = not (reference and data.get("subset"))
+    if args.status:
+        return _status(args, data)
+    if args.batch is not None:
+        return _batch(args, data)
 
     def failed(problems):
         if not args.redact:
@@ -707,7 +956,7 @@ def _run(args, ap) -> int:
         return 1
 
     if args.built:
-        number, problems = _finished(args.built, slots, reference)
+        number, problems = _finished(args.built, slots, reference, whole)
         if problems:
             return failed(problems)
         print(f"passed: {number} documents")
@@ -733,7 +982,7 @@ def _run(args, ap) -> int:
             for r in rows if r.get("file") in on_disk]
     # doc_id is how a base document is told apart, not a manifest key
     combined = [{k: v for k, v in d.items() if k != "doc_id"} for d in base] + docs
-    problems += check(combined, causes, slots, reference=reference)
+    problems += check(combined, causes, slots, reference=reference, whole=whole)
     docs = base + docs
     pools = 1
     if args.pool and not problems:
@@ -763,11 +1012,19 @@ def main(argv=None) -> int:
     ap.add_argument("--withhold", nargs="+", default=[], help="slots whose base evidence is left out")
     ap.add_argument("--drop", nargs="+", default=[], help="base documents to leave out, by id")
     ap.add_argument("--id-seed", type=int, help="for tests; otherwise drawn from the system")
+    ap.add_argument("--status", action="store_true", help="formal set: the next batch and what of it is there")
+    ap.add_argument("--batch", type=int, help="formal set: check what is written up to this batch")
+    ap.add_argument("--done", action="store_true", help="with --batch: record it, if it passes")
     ap.add_argument("--redact", action="store_true", help="print pass or fail and counts only")
     args = ap.parse_args(argv)
     if (args.withhold or args.drop) and not args.base:
         ap.error("--withhold and --drop need --base")
-    if args.built:
+    if args.status or args.batch is not None:
+        if not args.drafts or args.out or args.base or args.pool or args.built:
+            ap.error("--status and --batch go with --drafts and --slots")
+    elif args.done:
+        ap.error("--done goes with --batch")
+    elif args.built:
         if args.drafts or args.out or args.base or args.pool:
             ap.error("--built goes with --slots and --redact only")
     elif not (args.drafts and args.out):

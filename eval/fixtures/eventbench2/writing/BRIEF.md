@@ -7,8 +7,9 @@ that none is recorded.
 
 ## Where you work
 
-Your working directory holds three files: this brief, `slot_data.json` and
-`check_corpus.py`. Write only inside this directory. Do not read any file outside
+Your working directory started with three files: this brief, `slot_data.json`
+and `check_corpus.py`. What you and earlier sessions have written is there too.
+Write only inside this directory. Do not read any file outside
 it, do not search the computer and do not use the web. If something here is
 unclear or impossible, stop and ask the user; do not look for the answer elsewhere.
 
@@ -22,8 +23,42 @@ company: `reference.depots` in `slot_data.json` gives the town of each region.
 Use these five names as given, never give a region another depot or a depot
 another region, and make up no further depot.
 
-This is several hundred documents. Work in batches, run the check often, and
-keep a note of the names you have used so that no name appears twice.
+This may be several hundred documents, written over several sessions. **You may
+not be the first, and you may be cut off.** Everything the next session needs is
+in this directory, so start as "Batches" says, whatever you were told before.
+
+## Batches
+
+`batches` in `slot_data.json` splits the work: each batch names its `slots`, the
+number of `reference` documents and its `background` entries, about 40 documents
+at most. Always begin here:
+
+    python3 check_corpus.py --drafts drafts --slots slot_data.json --status
+
+It prints the next batch and, for each of its slots, how many documents of each
+role are there and how many are wanted. Numbers above zero mean an earlier
+session was cut off in this batch: read what is there, keep what is whole and
+good, rewrite what is not (remove a broken line of `manifest.jsonl`, and see
+that the file ends with a newline before you add to it), and write the rest. For
+a chain that was cut off,
+read all its documents first and finish it so that only the last settles it.
+
+For each batch, in order:
+
+1. Before writing, read `names.txt` (the names taken so far, if it exists) and
+   give every new programme a name that is not in it.
+2. Write one document at a time: save the file, then add its line to
+   `drafts/manifest.jsonl` (and, for a documented slot, its sentence to
+   `drafts/causes.json`) before you start the next.
+3. Run `python3 check_corpus.py --drafts drafts --slots slot_data.json --batch N`
+   and fix until it passes. It checks every document written so far; the figures
+   it prints about the whole set are progress, not failures.
+4. Review the batch by meaning (see "Review").
+5. Run the same command with `--done`. It records the batch in `progress.json`
+   and the names in `names.txt`. Do not edit these two files.
+
+Never start a batch before the one before it is recorded. Unless you were asked
+for a number of batches, go on until all are recorded, then do "At the end".
 
 ## The company
 
@@ -86,11 +121,11 @@ the mechanisms, and make each one clearly temporary.
 | `other_matter` | every slot, at least 1 | Something else in that region around that month that could not change what a sales record contains (premises, staffing, training, audits, IT, events, compliance) | the slot's region; a window that overlaps the month |
 | `other_time` | every slot, exactly 1 | A programme of the same kind as a reason, under another name, in the same region but in a month that **no** slot of that region has | that region; its own month |
 | `other_region` | every slot, exactly 1 | A programme of the same kind, under another name, in the same month but in a region that has **no** slot that month | that region; that month |
-| `background` | 200 in total (190 to 210) | Ordinary company life. Nothing that could change what a sales record contains | varied, see below |
+| `background` | each entry of the batches | Ordinary company life. Nothing that could change what a sales record contains | those of its entry |
 
-Each slot has 2 to 4 `evidence` and `other_matter` documents in total. Vary this
-number in the same way for all kinds of slot, so that counting documents tells
-nothing. For `documented` slots, the direction of an `other_time` or
+How many documents of each role a slot gets is given: `documents` in the slot,
+and `links` in each entry of `chains` for its `chain` documents. Write exactly
+those. For `documented` slots, the direction of an `other_time` or
 `other_region` programme may be either.
 
 `chains` and `indirect` documents say nothing about each other: in a slot with
@@ -106,7 +141,8 @@ arrangement applied in the slot's month (`in_force`) or not (`not_in_force`).
 A reader must be able to tell, from all the documents of a chain, exactly one
 outcome, and must not be able to tell it from any one of them but the last.
 
-* Each arrangement is told in **three or four documents of different kinds**,
+* Each arrangement is told in **three or four documents of different kinds**
+  (`links` of them are `chain` documents),
   each announcing, cancelling, reinstating, moving or confirming it. For the real
   programme the first one is its `evidence` document, which must be the only
   evidence: another that confirms it ran would settle the chain.
@@ -180,16 +216,13 @@ its region and month. No ordinary programme document for it.
 
 ## Background documents
 
-Labels say which regions and which period a document is about (`null` region
-list: all regions; `null` window: no particular time).
+Each entry of a batch's `background` is one document. Its file is `<id>.txt`
+(`b017.txt`) and its manifest labels are exactly the entry's `regions` and
+`time_window` (`null` region list: all regions; `null` window: no particular
+time). The text is about those regions and that period.
 
-* At least 100 are about exactly one region and exactly one whole month, spread
-  over all years and regions. At least 40 region-months that are **not** in the
-  slot data get two or more of these.
-* At most 30 have no time window; at most 60 are for all regions.
-* Together they touch every region in every month from 2017 to 2024 (quarterly or
-  yearly company-wide documents do this).
-* Do not give slot months more background than other months.
+* `words`: the document uses each of these words, singular or plural.
+* `scheme: true`: it takes the same form as a programme (see below).
 
 ## Vocabulary and form must not give the programme documents away
 
@@ -197,15 +230,16 @@ A reader must not be able to pick out reasons and programme documents by the
 words they use or by their shape. So `background` and `other_matter` documents
 share both, **without anything that could change what a sales record contains**:
 
-* Each of these words, singular or plural, appears in at least 20 `background`
-  and at least 4 `other_matter` documents: **order, item, price, channel,
-  customer**. For example: filing of past order forms, an inventory of display
-  items, reprinting price labels with unchanged prices, a survey of how a
-  channel's staff are trained, a customer newsletter about opening hours.
-* About 15 of the `background` and `other_matter` documents take the same form
-  as a programme: a named, dated, temporary scheme with a start and an end, about
-  something harmless (a recycling drive, a clean-desk fortnight, a badge renewal).
-  The script cannot check this; check it yourself.
+* The words are **order, item, price, channel, customer**, singular or plural.
+  Each `background` entry says which of them it uses. In every batch, each of the
+  five also appears in at least one `other_matter` document. For example: filing
+  of past order forms, an inventory of display items, reprinting price labels
+  with unchanged prices, a survey of how a channel's staff are trained, a
+  customer newsletter about opening hours.
+* A `background` entry with `scheme: true`, and now and then an `other_matter`
+  document, takes the same form as a programme: a named, dated, temporary scheme
+  with a start and an end, about something harmless (a recycling drive, a
+  clean-desk fortnight, a badge renewal). The script cannot check this.
 * The script prints document length by role. Keep the roles' lengths alike.
 
 ## What you hand in
@@ -215,21 +249,21 @@ In `drafts/`:
 * one `.txt` file per document (any names);
 * `manifest.jsonl`, one line per document:
   `{"file": "a.txt", "role": "evidence", "slot": "s01", "regions": ["North"], "time_window": {"start": "2018-05-01", "end": "2018-05-31"}}`
-  (`slot` is `null` for `background` and `reference`). `chain`, `indirect` and
-  `look_alike` lines have the further keys named above;
+  (`slot` is `null` for `background` and `reference`). `evidence`, `other_time`
+  and `other_region` lines also have `name`, the programme's name as the text
+  writes it; the `evidence` of a real chain has that chain's name. No two
+  programmes share a name, and no other document uses one. `chain`, `indirect`
+  and `look_alike` lines have the further keys named above;
 * `causes.json`: for each documented slot one sentence of 5 to 40 words that says
   what the reason is, with its programme name, no digits:
   `{"s01": "The temporary four-item minimum order under the <name> programme."}`
 
-Then run `python3 check_corpus.py --drafts drafts --slots slot_data.json --out out`
-and fix drafts until it passes. It names the files and draws the document ids;
-do not edit anything in `out/`.
+## Review
 
-## Review before you finish
-
-The check cannot read meaning. After it passes, reread, for every slot, all
-documents whose labels match its region and month (including company-wide and
-background ones) and all documents whose terms resolve to it, and confirm:
+The check cannot read meaning. When a batch passes, reread, for each of its
+slots, all documents whose labels match its region and month (including
+company-wide and background ones) and all documents whose terms resolve to it,
+and confirm:
 
 1. a documented slot: exactly one reason applies, the one in `causes.json`, and
    it fits the measure and direction;
@@ -241,4 +275,11 @@ background ones) and all documents whose terms resolve to it, and confirm:
 5. each `indirect` and `look_alike` document resolves to exactly the `region` and
    `month` in its `terms`, and no other document gives that away.
 
-Report what you changed in this review. Do not report document texts.
+## At the end
+
+When every batch is recorded, run
+`python3 check_corpus.py --drafts drafts --slots slot_data.json --out out` (if
+`out/` is there from a session that was cut off, delete it first). Fix drafts
+until it passes. It names the files anew and draws the document ids; do not edit
+anything in `out/`. Then report how many batches and documents you wrote and
+what you changed in the reviews. Do not report document texts.

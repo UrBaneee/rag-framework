@@ -1,0 +1,497 @@
+"""The driver of the formal set, with made-up ``claude`` and ``codex`` programs.
+
+The plan is rendered once by the real tool (a published seed). No model is
+called: the fakes write made-up documents, notes and answers.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import textwrap
+import time
+from pathlib import Path
+
+import pytest
+
+_TESTS = Path(__file__).resolve().parent
+_EB2 = _TESTS.parent / "eval" / "fixtures" / "eventbench2"
+sys.path.insert(0, str(_EB2))
+sys.path.insert(0, str(_EB2 / "writing"))
+sys.path.insert(0, str(_TESTS.parent / "scripts"))
+
+import check_corpus as cc  # noqa: E402
+import eb2_corpus_hash as ch  # noqa: E402
+import formal_driver as fd  # noqa: E402
+
+SUBSET, BACKGROUND = "s19,s24,s61,s62,s74", "6"
+SECRET = "Quexalbo Rule for the North region, doc_1234, s61, 2022-10"
+
+# One program that plays both tools. ``scenario.json`` beside it says what goes
+# wrong; each event in it happens once, and is noted in ``happened``.
+_FAKE = r'''
+import json, os, signal, sys, time
+from pathlib import Path
+sys.path[:0] = @PATHS@
+BOX = Path(__file__).parent
+scenario = json.loads((BOX / "scenario.json").read_text())
+happened = BOX / "happened"
+argv = sys.argv[1:]
+
+def once(name):
+    if name not in scenario or name in (happened.read_text().split() if happened.exists() else []):
+        return False
+    with happened.open("a") as out:
+        out.write(name + "\n")
+    return True
+
+def emit(e):
+    print(json.dumps(e), flush=True)
+
+if argv == ["--version"]:
+    print("fake 1.0"); sys.exit()
+if argv == ["login", "status"]:
+    print("Logged in using ChatGPT", file=sys.stderr); sys.exit()
+
+claude = argv[0] == "-p"
+folder = Path.cwd()
+role = folder.name
+leaked = sorted(k for k in os.environ if k.endswith("_API_KEY") or k.startswith(("ANTHROPIC", "OPENAI")))
+assert not leaked, leaked
+with (BOX / "calls.jsonl").open("a") as out:
+    out.write(json.dumps({"role": role, "argv": argv}) + "\n")
+
+def use(tool, value):
+    if claude:
+        emit({"type": "assistant", "message": {"content": [{"type": "tool_use", "id": "t1", "name": tool,
+                                                             "input": value}]}})
+    else:
+        emit({"type": "item.completed", "item": {"id": "i1", "type": "command_execution", "command": value["command"]}})
+
+def finish():
+    emit({"type": "result", "is_error": False, "result": "done"} if claude else {"type": "turn.completed"})
+    sys.exit()
+
+def fail(message):
+    if claude:
+        emit({"type": "result", "is_error": True, "result": message})
+    else:
+        emit({"type": "turn.failed", "error": {"message": message}})
+    print(message, file=sys.stderr)
+    sys.exit(1)
+
+def stall(name):
+    if once(name):
+        (BOX / "stalled").write_text(str(os.getpid()))
+        time.sleep(600)
+
+if claude:
+    emit({"type": "system", "subtype": "init", "apiKeySource": scenario.get("key_source", "none"),
+          "model": "claude-opus-5-6", "tools": ["Read", "Write", "Bash"], "mcp_servers": []})
+    if once("overage"):
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": "allowed", "isUsingOverage": True}})
+        time.sleep(600)
+use("Bash", {"command": f"cat {folder}/notes.txt documents/x.txt"})
+if once("leak_" + role):
+    use("Bash", {"command": "cat ../plan/plan.json"})
+if once("content_error"):
+    fail("Something broke while writing " + scenario["secret"])
+if once("broken_" + role):
+    while True:
+        fail("internal error")
+
+def run(*args):
+    import subprocess
+    return subprocess.run([sys.executable, *args], capture_output=True, text=True)
+
+if role == "writer":
+    import check_corpus as cc
+    from test_eb2_formal import _drafts
+    data = json.loads(Path("slot_data.json").read_text())
+    drafts = Path("drafts")
+    findings = [json.loads(x) for x in Path("review_findings.jsonl").read_text().splitlines()] \
+        if Path("review_findings.jsonl").exists() else []
+    answered = [json.loads(x)["id"] for x in Path("responses.jsonl").read_text().splitlines()] \
+        if Path("responses.jsonl").exists() else []
+    open_ = [f for f in findings if f["id"] not in answered]
+    if open_:
+        stall("stall_respond")
+        for f in open_:
+            if scenario.get("answer") == "dispute":
+                row = {"id": f["id"], "action": "disputed", "reason": "the wording says nothing of the kind"}
+            else:
+                path = drafts / f["file"]
+                path.write_text(path.read_text() + " once more")
+                row = {"id": f["id"], "action": "fixed"}
+            with Path("responses.jsonl").open("a") as out:
+                out.write(json.dumps(row) + "\n")
+        finish()
+    docs, causes = _drafts(data)
+    total = len(data["batches"])
+    done = json.loads(Path("progress.json").read_text())["done"] if Path("progress.json").exists() else []
+    n = len(done) + 1
+    if n > total:
+        finish()
+    batch_of = {ref: b["batch"] for b in data["batches"] for ref in b["slots"]}
+    ids = {e["id"] + ".txt" for b in data["batches"] if b["batch"] <= n for e in b["background"]}
+    mine = [d for d in docs if (d["role"] == "background" and d["file"] in ids) or d["role"] == "reference"
+            or (d.get("slot") and batch_of[d["slot"]] <= n)]
+    drafts.mkdir(exist_ok=True)
+    half = mine[:len(mine) // 2] if once("limit_writer") else None
+    for d in half or mine:
+        (drafts / d["file"]).write_text(d["text"])
+    (drafts / "manifest.jsonl").write_text("".join(
+        json.dumps({k: v for k, v in d.items() if k != "text"}) + "\n" for d in (half or mine)))
+    (drafts / "causes.json").write_text(json.dumps(causes))
+    if half:
+        emit({"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": time.time() - 5}})
+        fail("You've hit your session limit")
+    stall("stall_write")
+    checked = run("check_corpus.py", "--drafts", "drafts", "--slots", "slot_data.json", "--batch", str(n), "--done")
+    assert checked.returncode == 0, checked.stdout + checked.stderr
+    finish()
+
+if role == "reviewer":
+    import review_check as rc
+    if once("limit_reviewer"):
+        fail("You've hit your usage limit. Try again at 3:00 PM.")
+    review = rc.Review(folder)
+    kind, work = review.next()
+    stall("stall_review")
+    if kind == "read":
+        with Path("notes.jsonl").open("a") as out:
+            out.writelines(json.dumps({"file": f, "affects": False}) + "\n" for f in work)
+        if "findings" in scenario and once("findings"):
+            with Path("findings.jsonl").open("a") as out:
+                out.write(json.dumps({"file": work[0], "problem": "reveals_setup", "sure": True,
+                                      "note": scenario["secret"]}) + "\n")
+    if kind == "disputes":
+        with Path("verdicts.jsonl").open("a") as out:
+            out.writelines(json.dumps({"id": d["id"], "upheld": False, "reason": "read again and it is fine"}) + "\n"
+                           for d in work)
+    assert run("review_check.py", "--done").returncode == 0
+    finish()
+
+import read_check
+reading = read_check.Reading(folder)
+slots = json.loads((folder.parent / "writer" / "slot_data.json").read_text())["slots"]
+roles = [json.loads(x) for x in (folder.parent / "writer" / "out" / "roles.jsonl").read_text().splitlines()]
+expected = {}
+for r in roles:
+    if r["role"] == "chain":
+        s = next(s for s in slots if s["ref"] == r["slot"])
+        final = next(c["final"] for c in s["chains"] if c.get("real", False) == r["real"])
+        expected[r["name"]] = "applied" if final == "in_force" else "not_applied"
+stall("stall_read")
+with Path("answers.jsonl").open("a") as out:
+    for key in reading.pending()[:read_check.AT_MOST]:
+        out.write(json.dumps({"id": key, "answer": expected[reading.arrangements[key]["name"]],
+                              "document": reading.files(key)[0], "why": "the last dated note says so"}) + "\n")
+assert run("read_check.py", "--done").returncode == 0
+finish()
+'''
+
+
+@pytest.fixture(scope="module")
+def planned(tmp_path_factory):
+    """One rendered plan of a published seed, copied into each test's folder."""
+    out = tmp_path_factory.mktemp("plan") / "plan"
+    done = subprocess.run([sys.executable, str(_EB2 / "event_slots.py"), "--split", "test", "--seed", "1",
+                           "--table-seed", "1001", "--out", str(out)], capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    return out
+
+
+class Box:
+    subset = ["--subset", SUBSET, "--background", BACKGROUND]
+
+    def __init__(self, tmp: Path, planned: Path):
+        self.dir, self.root = tmp / "fakes", tmp / "sealed-set"
+        self.dir.mkdir()
+        program = self.dir / "fake"
+        program.write_text(f"#!{sys.executable}\n" + _FAKE.replace(
+            "@PATHS@", repr([str(_TESTS), str(_EB2), str(_EB2 / "writing")])))
+        program.chmod(0o755)
+        self.program = str(program)
+        self.scenario({})
+        (self.root / "plan").mkdir(parents=True)
+        shutil.copytree(planned, self.root / "plan", dirs_exist_ok=True)
+
+    def scenario(self, events: dict) -> None:
+        (self.dir / "scenario.json").write_text(json.dumps({"secret": SECRET, **events}))
+
+    def command(self) -> list[str]:
+        return [str(self.root), "--practice", "--plan-seed", "1", "--table-seed", "1001", *self.subset,
+                "--claude", self.program, "--codex", self.program, "--poll", "0"]
+
+    def run(self) -> tuple[int, str]:
+        env = dict(os.environ, ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k", SOME_API_KEY="k")
+        out = subprocess.run([sys.executable, str(_EB2 / "formal_driver.py"), *self.command()], capture_output=True,
+                             text=True, env=env, timeout=600)
+        said = out.stdout + out.stderr
+        _nothing_told(said)
+        if (self.root / "log.txt").exists():
+            _nothing_told((self.root / "log.txt").read_text())
+        return out.returncode, said
+
+    def state(self) -> dict:
+        return json.loads((self.root / "private" / "state.json").read_text())
+
+    def calls(self, role: str) -> list[dict]:
+        rows = [json.loads(x) for x in (self.dir / "calls.jsonl").read_text().splitlines()]
+        return [r for r in rows if r["role"] == role]
+
+    def kill_when_stalled(self) -> None:
+        proc = subprocess.Popen([sys.executable, str(_EB2 / "formal_driver.py"), *self.command()],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        flag = self.dir / "stalled"
+        for _ in range(3000):
+            if flag.exists():
+                break
+            assert proc.poll() is None, "the run ended before the session stalled"
+            time.sleep(0.1)
+        proc.send_signal(signal.SIGKILL)
+        proc.wait()
+        self.orphan = int(flag.read_text())
+        flag.unlink()
+
+
+_CONTENT = re.compile(rf"(\b(s\d\d|doc_\d+|{'|'.join(cc.REGIONS + cc._MONTH_NAMES)})\b|\d{{4}}-\d\d|Quexalbo| Rule|"
+                      r"\.txt\b(?<!log\.txt))")
+
+
+def _nothing_told(said: str) -> None:
+    found = _CONTENT.search(said)
+    assert not found, (found[0], said)
+
+
+def _set_manifest(box: Box) -> None:
+    """What maeda-dabstep's ``fill`` reads, and the corpus its index is built from."""
+    given = json.loads((box.root / "set_manifest.json").read_text())
+    assert sorted(given) == ["files", "tools_commit"] and re.fullmatch(r"[0-9a-f]{40}", given["tools_commit"])
+    assert sorted(given["files"]) == ["labels", "questions", "table", "truth"]
+    for made in given["files"].values():
+        assert not Path(made["path"]).is_absolute() and fd._sha(box.root / made["path"]) == made["sha256"]
+    assert given["files"]["table"]["path"] == "plan/sales_data.csv"
+    ch.read_corpus(box.root / "corpus" / "corpus", box.root / given["files"]["labels"]["path"])
+
+
+@pytest.fixture()
+def box(tmp_path, planned):
+    return Box(tmp_path, planned)
+
+
+def _manifest(box: Box) -> dict:
+    return json.loads((box.root / "manifest.json").read_text())
+
+
+def test_from_start_to_finish_with_a_limit_in_mid_batch(box):
+    box.scenario({"limit_writer": True, "limit_reviewer": True})
+    code, said = box.run()
+    assert code == 0, said
+    assert "usage limit: waiting" in said and "passed: the set is made" in said
+    assert "forbidden: 0" in said
+    made = _manifest(box)
+    assert made["counts"]["documents"] == 51 and made["counts"]["rounds"] == 0
+    for name, digest in made["files"].items():
+        assert fd._sha(box.root / name) == digest
+    text = (box.root / "manifest.json").read_text()
+    assert "1001" not in json.dumps({k: v for k, v in made.items() if k not in ("files", "tool_files")})
+    assert "seed" not in text.replace("tool_files", "")
+    assert (box.root.stat().st_mode & 0o777) == 0o700
+    assert (box.root / "set" / "truth.jsonl").read_text()
+    _set_manifest(box)
+
+    writer = box.calls("writer")[0]["argv"]
+    assert writer[:2] == ["-p", fd.WRITE_ONE] and "claude-opus-5-6" in writer and "--restricted" in writer
+    assert not any("bypass" in a.lower() or "dangerously" in a for a in writer)
+    reviewer = box.calls("reviewer")[0]["argv"]
+    assert {"workspace-write", "gpt-6.3-astra", "max"} <= set(reviewer)
+    settings = json.loads((box.root / "private" / "writer_settings.json").read_text())
+    denied = settings["sandbox"]["filesystem"]["denyRead"]
+    for place in ("rag-framework", "MAEDA", "maeda-integration-control", ".claude", "eventbench2-writing-pilot"):
+        assert any(p.endswith(place) for p in denied), place
+    assert str(box.root.resolve() / "plan") in denied and str(box.root.resolve() / "writer") not in denied
+    before = len(box.calls("writer"))
+    assert box.run()[0] == 0 and len(box.calls("writer")) == before  # done stays done
+
+
+def test_the_whole_set_with_the_public_background(box):
+    box.subset = []
+    code, said = box.run()
+    assert code == 0, said[-2000:]
+    made = _manifest(box)
+    assert made["counts"]["questions"] == 100 and made["counts"]["documents"] > 800
+    _set_manifest(box)
+    assert "questions: 100" in said
+
+
+@pytest.mark.parametrize("answer", ["fix", "dispute"])
+def test_findings_go_back_and_are_fixed_or_disputed(box, answer):
+    box.scenario({"findings": True, "answer": answer})
+    code, said = box.run()
+    assert code == 0, said
+    assert "findings for the writer: 1" in said and "findings for the writer: 0" in said
+    assert _manifest(box)["counts"]["rounds"] == 1
+    carried = (box.root / "writer" / "review_findings.jsonl").read_text()
+    assert "Quexalbo" in carried  # inside the sealed folder only
+    assert (box.root / "reviewer" / "disputes.jsonl").exists() == (answer == "dispute")
+
+
+def test_killed_in_every_stage_the_same_command_goes_on(box):
+    for stall, extra in (("stall_write", {}), ("stall_review", {}), ("stall_read", {}),
+                         ("stall_respond", {"findings": True})):
+        box.scenario({stall: True, "findings": True, **extra})
+        box.kill_when_stalled()
+    code, said = box.run()
+    assert code == 0, said
+    assert "stopped a session left over" in said
+    with pytest.raises(OSError):
+        os.kill(box.orphan, 0)
+    assert _manifest(box)["counts"]["rounds"] == 1
+    assert (box.root / "writer" / "review_findings.jsonl").read_text().count("\n") == 1
+
+
+def test_a_kill_inside_a_builder_step_is_undone(box):
+    box.scenario({"findings": True})
+    real = fd.Run.tool
+
+    class Killed(BaseException):
+        pass
+
+    def die_after(self, script, *args, **kw):
+        code = real(self, script, *args, **kw)
+        if "--findings" in args and not (box.dir / "died").exists():
+            (box.dir / "died").write_text("")
+            raise Killed  # both folders are written, the state is not
+        return code
+
+    args = fd.parse(box.command())
+    run = fd.Run(args)
+    fd.Run.tool = die_after
+    try:
+        run.open()
+        with pytest.raises(Killed):
+            run.run()
+    finally:
+        fd.Run.tool = real
+        run.lock.close()
+    assert not (box.root / "writer" / "review_findings.jsonl").exists()
+    code, said = box.run()
+    assert code == 0 and "findings for the writer: 1" in said, said
+
+
+def test_a_read_outside_the_folder_ends_the_run_for_good(box):
+    box.scenario({"leak_reviewer": True})
+    code, said = box.run()
+    assert code == 1 and "forbidden: 1" in said and "read outside its folder" in said
+    calls = len(box.calls("reviewer"))
+    code, said = box.run()
+    assert code == 1 and "stopped for good" in said and len(box.calls("reviewer")) == calls
+
+
+def test_an_error_that_quotes_content_is_not_repeated(box):
+    box.scenario({"content_error": True})
+    code, said = box.run()  # Box.run asserts that nothing of it is printed
+    assert code == 0 and "failed" in said, said
+    assert any("Quexalbo" in p.read_text() for p in (box.root / "sessions").iterdir())
+
+
+def test_the_driver_s_own_errors_are_not_repeated(box, capsys):
+    real = fd.Run.stage_plan
+
+    def broken(self):
+        raise KeyError(SECRET)
+
+    fd.Run.stage_plan = broken
+    try:
+        assert fd.main(box.command()) == 1
+    finally:
+        fd.Run.stage_plan = real
+    said = capsys.readouterr().out
+    assert "an error of kind KeyError" in said
+    _nothing_told(said)
+    assert "Quexalbo" in (box.root / "private" / "driver_error.log").read_text()
+
+
+def test_three_tries_without_progress_then_stop(box):
+    box.scenario({"broken_writer": True})
+    program = Path(box.program)
+    program.write_text(program.read_text().replace('if once("broken_" + role):', 'if "broken_" + role in scenario:'))
+    code, said = box.run()
+    assert code == 1 and "3 sessions without progress" in said
+    assert len(box.calls("writer")) == 3
+
+
+@pytest.mark.parametrize("events,expected", [
+    ({"key_source": "ANTHROPIC_API_KEY"}, "would bill an API key"),
+    ({"overage": True}, "paid extra usage"),
+])
+def test_paid_use_stops_at_once(box, events, expected):
+    box.scenario(events)
+    code, said = box.run()
+    assert code == 1 and expected in said
+
+
+def test_the_formal_set_draws_its_own_seeds_and_takes_no_other(box, tmp_path, capsys):
+    for extra in (["--plan-seed", "5"], ["--subset", "s01"]):
+        with pytest.raises(SystemExit):
+            fd.parse([str(tmp_path / "f"), *extra])
+    with pytest.raises(SystemExit):
+        fd.parse([str(tmp_path / "f"), "--practice", "--plan-seed", str(fd.SEED_LOW), "--table-seed", "7"])
+    seen = []
+    run = fd.Run(fd.parse([str(tmp_path / "formal")]))
+    run.open()
+
+    def refused(script, *args, **kw):  # the plan rules refuse the first two draws
+        if script != "event_slots.py":
+            return 0
+        out = Path(args[args.index("--out") + 1])
+        out.mkdir()
+        seen.append((int(args[args.index("--seed") + 1]), int(args[args.index("--table-seed") + 1])))
+        (out / "plan.json").write_text("{}")
+        (out / "receipt.json").write_text(json.dumps({"passed": len(seen) > 2}))
+        return 0
+
+    run.tool = refused
+    capsys.readouterr()
+    assert run.stage_plan() == "package"
+    said = capsys.readouterr().out
+    assert run.state["refused"] == 2 and len({s for s in seen}) == 3
+    assert all(fd.SEED_LOW <= n < fd.SEED_HIGH for pair in seen for n in pair)
+    assert not any(str(n) in said for pair in seen for n in pair)
+    stored = run.private / "seeds.json"
+    assert json.loads(stored.read_text()) == dict(zip(("plan", "table"), seen[-1]))
+    assert stored.stat().st_mode & 0o777 == 0o600
+    run.lock.close()
+    other = fd.Run(fd.parse([str(tmp_path / "formal"), "--practice", "--plan-seed", "1", "--table-seed", "1001"]))
+    with pytest.raises(fd.Stop, match="other options"):
+        other.open()
+
+
+def test_paths_a_session_names(tmp_path):
+    home = Path.home()
+    folder = home / "sealed" / "writer"
+    forbidden = [home / "rag-framework", home / "sealed" / "plan"]
+
+    def calls(*commands, refused=()):
+        events = [{"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": str(i), "name": "Bash", "input": {"command": c}}]}}
+            for i, c in enumerate(commands)]
+        events.append({"type": "result", "permission_denials": [{"tool_use_id": r} for r in refused]})
+        return fd.touched(events, folder, forbidden)
+
+    fine = calls("python3 check_corpus.py --status", f"cat {folder}/BRIEF.md > /dev/null", "echo 9/20 and / or ...")
+    assert fine["forbidden"] == 0
+    for command in ("cat ../plan/plan.json", "ls ~", f"grep -r x {home}", "cat $HOME/rag-framework/README.md",
+                    "python3 -c \"open('/Users/' 'x')\"", "find .. -name '*.json'"):
+        assert calls(command)["forbidden"] == 1, command
+    assert calls("cat ../plan/plan.json", refused=["0"]) == {"outside": 1, "blocked": 1, "forbidden": 0}
+    codex = [{"type": "item.completed", "item": {"id": "a", "type": "command_execution",
+                                                 "command": f"/bin/zsh -lc 'cat {home}/rag-framework/x'"}}]
+    assert fd.touched(codex, folder, forbidden)["forbidden"] == 1

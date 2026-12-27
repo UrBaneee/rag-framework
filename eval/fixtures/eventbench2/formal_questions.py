@@ -49,11 +49,17 @@ step  session   command
 5     builder   ``Q --written <writer>/out --review <reviewer>``
 6     reviewer  ``review_check.py --status``, ``--done`` as REVIEW_BRIEF.md says
                 (as many sessions as it takes)
+6b    builder   ``chain_blind.py --make <reader> --written <writer>/out
+                <writer>/slot_data.json``
+6c    reader    ``read_check.py --status``, ``--done`` as READ_BRIEF.md says; a
+                session that has seen no other folder
+6d    builder   ``chain_blind.py --compare <reader> --written <writer>/out
+                <writer>/slot_data.json --review <reviewer>`` (after step 6)
 7     builder   ``formal_questions.py --findings <reviewer> --written
                 <writer>/out``: if it carries no finding, go to step 9
 8     writer    fixes or disputes, ``check_corpus.py ... --responses``, removes
                 ``out/`` and runs the final check again; then step 5, which
-                takes the changes and disputes to the reviewer, and 6 and 7.
+                takes the changes and disputes to the reviewer, and 6 to 7.
                 If every finding is disputed and none upheld, step 7 carries
                 nothing and the loop ends
 9     builder   ``check_corpus.py --drafts <writer>/drafts --slots
@@ -61,8 +67,8 @@ step  session   command
 10    builder   ``Q --written <corpus dir> --data <plan dir>/sales_data.csv``
 ====  ========  ===============================================================
 
-Outside the writer's and reviewer's folders, steps 4, 5, 7, 9 and 10 print only
-pass or fail and counts.
+Outside the writer's, reviewer's and reader's folders, steps 4, 5, 6b, 6d, 7, 9
+and 10 print only pass or fail and counts.
 
     python formal_questions.py --plan <plan.json> --out <dir>
     python formal_questions.py --plan <plan.json> --out <dir> --written <corpus dir> --data <sales_data.csv>

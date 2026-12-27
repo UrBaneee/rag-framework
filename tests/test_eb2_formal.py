@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import random
 import re
+import shutil
 import subprocess
 import sys
 from collections import Counter
@@ -18,6 +19,7 @@ _EB2 = Path(__file__).resolve().parents[1] / "eval" / "fixtures" / "eventbench2"
 for _p in (str(_EB2), str(_EB2 / "writing")):
     sys.path.insert(0, _p)
 import check_corpus as cc  # noqa: E402
+import review_check as rc  # noqa: E402
 import dev_questions as dq  # noqa: E402
 import event_slots as es  # noqa: E402
 import formal_questions as fq  # noqa: E402
@@ -148,6 +150,10 @@ def _drafts(data):
     plan_terms = []  # (group, year, period) -> a cell, from the reference tables
     change = int(reference["directories"][1]["in_force_from"].split()[-1])
     names = iter(f"{a}{b}{c}{d}o Rule" for a in "QVZ" for b in "aeiou" for c in "bcdfglmnprstv" for d in "aeiu")
+    barred = set(cells)  # where no other_time or other_region may be
+    for s in rows:
+        barred |= {(s["region"], c["to_month"]) for c in s.get("chains", []) if "to_month" in c}
+        barred |= {cc.resolve(reference, **t) for t in s.get("indirect", {}).get("look_alikes", [])}
     docs, causes = [], {}
     batch_of = {ref: b["batch"] for b in data["batches"] for ref in b["slots"]}
     matter_words = {}
@@ -186,7 +192,8 @@ def _drafts(data):
             name, real = next(names), bool(chain.get("real"))
             if real:
                 add("evidence", ref, [region], cc.month_window(month),
-                    _words(rng, f"{name} for the {region} region, {_day(month, 1).split(' ', 1)[1]}."), name=name)
+                    _words(rng, f"{_day(previous, 1)}. {name} for the {region} region, {_day(month, 1)[2:]}."),
+                    name=name)
             steps = range(2 if real else 1, (2 if real else 1) + chain["links"])
             for step, day in zip(steps, (5, 10, 15, 20)):
                 to = chain.get("to_month") if step == steps[-1] else None
@@ -208,8 +215,8 @@ def _drafts(data):
             causes[ref] = "A temporary named ordering programme applied to records."
         for _ in range(s["documents"]["other_matter"]):
             plain("other_matter", ref, region, month)
-        plain("other_time", ref, region, next(m for m in months if (region, m) not in cells))
-        plain("other_region", ref, next(r for r in cc.REGIONS if (r, month) not in cells), month)
+        plain("other_time", ref, region, next(m for m in months if (region, m) not in barred))
+        plain("other_region", ref, next(r for r in cc.REGIONS if (r, month) not in barred), month)
 
     for i, directory in enumerate(reference["directories"]):
         until = f" to {directory['in_force_to']}" if directory["in_force_to"] else ""
@@ -520,9 +527,9 @@ def test_a_trial_written_in_batches_resumed_and_carried_to_the_truth(plan, trial
     assert cc.main(["--built", str(home / "out"), "--slots", str(home / "slot_data.json")]) == 0
 
     review = tmp_path / "review"
-    assert fq.review_package(home / "out", trial, review) == len(docs)
+    assert fq.review_package(home / "out", trial, review)["documents"] == len(docs)
     assert sorted(p.name for p in review.iterdir()) == ["REVIEW_BRIEF.md", "causes.json", "documents",
-                                                        "slot_data.json"]
+                                                        "review_check.py", "slot_data.json"]
     shown = json.loads((review / "slot_data.json").read_text())
     assert set(shown) == {"reference", "slots"} and not re.search(r'"(documents|links|batches)"', json.dumps(shown))
 
@@ -573,3 +580,218 @@ def test_batch_violations(trial, damage, expected):
     else:
         problems = cc.batch_problems(docs, causes, trial, 2)
     assert any(expected in p for p in problems), problems
+
+
+# -- the decided writing rules that the check enforces -----------------------
+
+@pytest.mark.parametrize("damage,expected", [
+    ("moved_to", "nor a moved arrangement or look-alike"), ("look_cell", "nor a moved arrangement or look-alike"),
+    ("undated_evidence", "the evidence of a chain gives its date first"),
+    ("late_evidence", "the evidence of a chain gives its date first"),
+])
+def test_new_rules(writer, drafts, damage, expected):
+    docs, causes = drafts
+    docs = [dict(d) for d in docs]
+    rows = writer["slots"]
+    by_ref = {r["ref"]: r for r in rows}
+    cells = {(r["region"], r["month"]) for r in rows}
+
+    def move(doc, region, month):
+        doc["regions"], doc["time_window"] = [region], cc.month_window(month)
+        doc["text"] += f" {region} {dt.date.fromisoformat(month + '-01'):%B %Y}"
+
+    if damage == "moved_to":
+        row, to = next((r, c["to_month"]) for r in rows for c in r.get("chains", []) if "to_month" in c)
+        move(next(d for d in docs if d["role"] == "other_time" and d["slot"] == row["ref"]), row["region"], to)
+    elif damage == "look_cell":
+        for d in (d for d in docs if d["role"] == "look_alike"):
+            region, month = d["terms"]["region"], d["terms"]["month"]
+            other = next((x for x in docs if x["role"] == "other_time" and by_ref[x["slot"]]["region"] == region), None)
+            if other and (region, month) not in cells:
+                move(other, region, month)
+                break
+    else:
+        evidence = next(d for d in docs if d["role"] == "evidence")
+        date = re.search(r"\d+ \w+ \d{4}\. ", evidence["text"])[0]
+        later = _day(by_ref[evidence["slot"]]["month"], 3) + ". "
+        evidence["text"] = evidence["text"].replace(date, "" if damage == "undated_evidence" else later)
+    problems = cc.check(docs, causes, rows, reference=writer["reference"])
+    assert any(expected in p for p in problems), problems
+
+
+def test_the_answers_to_a_review_are_checked():
+    findings = [{"id": "Fa"}, {"id": "Fb"}]
+    ok = [{"id": "Fa", "action": "fixed"},
+          {"id": "Fb", "action": "disputed", "reason": "the notice says the month plainly"}]
+    assert cc.response_problems(findings, ok, changed=True) == []
+    assert any("no draft has changed" in p for p in cc.response_problems(findings, ok, changed=False))
+    assert any("no response" in p for p in cc.response_problems(findings, ok[:1], changed=True))
+    for reason in (None, "too short", "this is the other_time document here", "see the file c2.txt for this"):
+        bad = [ok[0], {"id": "Fb", "action": "disputed", "reason": reason}]
+        assert len(cc.response_problems(findings, bad, changed=True)) == 1
+
+
+# -- the review in batches, and the way back to the writer -------------------
+
+def _note(doc, rows):
+    """What a reader could take from one made-up document."""
+    role = doc["role"]
+    if role in ("background", "reference", "other_matter"):
+        return {"file": doc["file"], "affects": False}
+    note = {"file": doc["file"], "affects": True, "names": [doc["name"]], "regions": doc["regions"], "from": None,
+            "to": None, "terms": None, "date": None, "summary": role}
+    if doc["time_window"]:
+        note["from"], note["to"] = (doc["time_window"][k][:7] for k in ("start", "end"))
+    if "terms" in doc:
+        note["terms"] = {k: doc["terms"][k] for k in ("group", "year", "period")}
+    return note
+
+
+def _run_in(folder, script, *args):
+    out = subprocess.run([sys.executable, script, *args], cwd=folder, capture_output=True, text=True)
+    return out.returncode, out.stdout + out.stderr
+
+
+def _add(path, *rows):
+    with path.open("a") as out:
+        out.writelines(json.dumps(r) + "\n" for r in rows)
+
+
+def test_review_in_sessions_findings_back_and_only_the_changes_again(trial, tmp_path, capsys):
+    home, review = tmp_path / "writer", tmp_path / "review"
+    fq.writer_package(trial, home)
+    docs, causes = _drafts(trial)
+    _save(home / "drafts", docs, causes)
+    check = ("check_corpus.py", "--drafts", "drafts", "--slots", "slot_data.json")
+    assert _run_in(home, *check, "--out", "out")[0] == 0
+    ids = json.loads((home / "ids.json").read_text())
+    assert sorted(ids) == sorted(d["file"] for d in docs)
+    draft_of = {f"{v}.txt": k for k, v in ids.items()}
+    by_draft = {d["file"]: d for d in docs}
+    assert fq.review_package(home / "out", trial, review)["documents"] == len(docs) == 51
+    assert sorted(p.name for p in review.iterdir()) == ["REVIEW_BRIEF.md", "causes.json", "documents",
+                                                        "review_check.py", "slot_data.json"]
+    notes = {f: _note({**by_draft[d], "file": f}, trial["slots"]) for f, d in draft_of.items()}
+
+    # first session: 40 to read, cut off after seven notes
+    code, said = _run_in(review, "review_check.py", "--status")
+    assert code == 0 and "read these 40 documents" in said
+    batch = sorted(notes)[:40]
+    _add(review / "notes.jsonl", *[notes[f] for f in batch[:7]])
+    with (review / "notes.jsonl").open("a") as out:
+        out.write('{"file": "doc_')
+    code, said = _run_in(review, "review_check.py", "--done")
+    assert code == 1 and "nothing recorded" in said and not (review / "progress.json").exists()
+    assert "(7 have a note already)" in _run_in(review, "review_check.py", "--status")[1]
+    lines = (review / "notes.jsonl").read_text().splitlines()[:-1]
+    (review / "notes.jsonl").write_text("".join(x + "\n" for x in lines))
+    _add(review / "notes.jsonl", *[notes[f] for f in batch[7:]])
+    assert _run_in(review, "review_check.py", "--done")[0] == 0
+    with pytest.raises(ValueError, match="not finished"):
+        fq.carry_findings(review, home / "out")
+    assert "read these 11 documents" in _run_in(review, "review_check.py", "--status")[1]
+    _add(review / "notes.jsonl", *[notes[f] for f in sorted(notes)[40:]])
+    assert _run_in(review, "review_check.py", "--done")[0] == 0
+
+    # the cells: documents read in either session come together
+    code, said = _run_in(review, "review_check.py", "--status")
+    assert "check these 5 cells" in said
+    whole = rc.Review(review)
+    slot_of = {f: by_draft[d].get("slot") for f, d in draft_of.items()}
+    for slot in whole.data["slots"]:
+        found = set(whole.cell_files(slot))
+        wanted = {f for f, ref in slot_of.items() if ref == slot["ref"]
+                  and by_draft[draft_of[f]]["role"] in ("evidence", "chain", "indirect")}
+        assert wanted <= found, slot["ref"]
+    assert not re.search(r"other_matter|other_time|look_alike", said.replace("look_alikes", ""))
+    chain = sorted((d for d in docs if d["role"] == "chain"), key=lambda d: d["file"])
+    doc_of = {v: k for k, v in draft_of.items()}
+    bad, fine = doc_of[chain[0]["file"]], doc_of[chain[1]["file"]]
+    _add(review / "findings.jsonl",
+         {"file": bad, "problem": "chain_unclear", "sure": True, "note": f"clashes with {fine}"},
+         {"file": fine, "ref": chain[1]["slot"], "problem": "reveals_setup", "sure": False, "note": "a doubt"})
+    assert _run_in(review, "review_check.py", "--done")[0] == 0
+    assert "nothing left to do" in _run_in(review, "review_check.py", "--status")[1]
+
+    # back to the writer, under draft names, counts only outside
+    capsys.readouterr()
+    assert fq.main(["--findings", str(review), "--written", str(home / "out")]) == 0
+    printed = capsys.readouterr().out
+    assert "findings carried: 2" in printed and not _LEAKS.search(printed) and ".txt" not in printed
+    carried = [json.loads(x) for x in (home / "review_findings.jsonl").read_text().splitlines()]
+    assert [f["file"] for f in carried] == [chain[0]["file"], chain[1]["file"]]
+    assert chain[1]["file"] in carried[0]["note"] and "doc_" not in json.dumps(carried)
+    assert "2 findings in review_findings.jsonl are unanswered" in _run_in(home, *check, "--status")[1]
+    with pytest.raises(ValueError, match="not answered"):
+        fq.review_package(home / "out", trial, review)
+
+    _add(home / "responses.jsonl", {"id": carried[0]["id"], "action": "fixed"},
+         {"id": carried[1]["id"], "action": "disputed", "reason": "the wording says nothing of any setup"})
+    assert _run_in(home, *check, "--responses")[0] == 1  # nothing changed yet
+    path = home / "drafts" / chain[0]["file"]
+    path.write_text(path.read_text() + " once more")
+    assert _run_in(home, *check, "--responses")[0] == 0
+    shutil.rmtree(home / "out")
+    assert _run_in(home, *check, "--out", "out")[0] == 0
+    assert json.loads((home / "ids.json").read_text()) == ids  # no id changes
+
+    # only the changed document and its cells are done again, then the dispute
+    counts = fq.review_package(home / "out", trial, review)
+    assert (counts["changed"], counts["added"], counts["removed"], counts["disputes"]) == (1, 0, 0, 1)
+    again = rc.Review(review)
+    assert again.unread() == [bad] and bad not in again.notes and fine in again.notes
+    _add(review / "notes.jsonl", notes[bad])
+    assert _run_in(review, "review_check.py", "--done")[0] == 0
+    pending = [s["ref"] for s in rc.Review(review).pending_cells()]
+    assert chain[0]["slot"] in pending and len(pending) < 5
+    assert _run_in(review, "review_check.py", "--done")[0] == 0
+    code, said = _run_in(review, "review_check.py", "--status")
+    assert "judge these 1 disputed" in said and "setup" in said and chain[1]["file"] not in said
+    assert _run_in(review, "review_check.py", "--done")[0] == 1
+    _add(review / "verdicts.jsonl", {"id": carried[1]["id"], "upheld": True, "reason": "it still reads that way"})
+    assert _run_in(review, "review_check.py", "--done")[0] == 0
+    assert fq.carry_findings(review, home / "out")["of them upheld disputes"] == 1
+    last = json.loads((home / "review_findings.jsonl").read_text().splitlines()[-1])
+    assert last["id"] == carried[1]["id"] + "+" and last["file"] == chain[1]["file"]
+
+
+def test_the_review_tables_translate_as_the_writer_s_do(writer):
+    for row in writer["slots"]:
+        for terms in row.get("indirect", {}).get("look_alikes", []):
+            args = (writer["reference"], terms["group"], terms["year"], terms["period"])
+            assert rc.resolve(*args) == cc.resolve(*args)
+    assert rc.PROBLEMS == tuple(re.findall(r"(?m)^\| `(\w+_\w+)` \|", (_EB2 / "writing" / "REVIEW_BRIEF.md").read_text()))
+
+
+def test_no_term_reaches_before_the_data(plan, writer):
+    months = [cc.resolve(writer["reference"], t["group"], t["year"], t["period"])[1]
+              for r in writer["slots"] if "indirect" in r
+              for t in [r["indirect"], *r["indirect"]["look_alikes"]]]
+    assert months and all("2017-01" <= m <= "2024-12" for m in months)
+
+
+def test_drafts_without_a_documented_slot_need_no_causes(trial, tmp_path, capsys):
+    _save(tmp_path / "drafts", [], {})
+    (tmp_path / "drafts" / "causes.json").unlink()
+    (tmp_path / "s.json").write_text(json.dumps(trial))
+    args = ["--drafts", str(tmp_path / "drafts"), "--slots", str(tmp_path / "s.json")]
+    assert cc.main(args + ["--out", str(tmp_path / "o")]) == 1
+    assert "problems; nothing written" in capsys.readouterr().out
+    assert cc.main(args + ["--status"]) == 0
+    said = capsys.readouterr().out
+    documented = [r["ref"] for r in trial["slots"] if r["class"] == "documented"
+                  and r["ref"] in trial["batches"][0]["slots"]]
+    assert ("causes.json: a sentence is still wanted" in said) == bool(documented)
+
+
+def test_every_slot_month_keeps_a_region_for_other_region():
+    for seed in range(1, 41):
+        data = fq.slot_data(_plan(seed))
+        rows = data["slots"]
+        barred = {(r["region"], r["month"]) for r in rows}
+        for r in rows:
+            barred |= {(r["region"], c["to_month"]) for c in r.get("chains", []) if "to_month" in c}
+            barred |= {cc.resolve(data["reference"], **t) for t in r.get("indirect", {}).get("look_alikes", [])}
+        assert all(any((x, r["month"]) not in barred for x in cc.REGIONS) for r in rows), seed
+    with pytest.raises(ValueError, match="every region"):
+        fq.slot_data(_plan(125))

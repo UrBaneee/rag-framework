@@ -31,18 +31,38 @@ makes the writer's directory, ``--review`` the reviewer's from the writer's
 Everything printed is pass or fail and counts. ``--show`` prints what failed,
 which names events, regions and months: for the isolated session only.
 
-Order of work for the isolated session that builds the set:
+Who runs what, in order. "Builder" is the isolated session that may see the
+sealed material; writer and reviewer sessions each work alone in their folder.
+``Q`` stands for ``formal_questions.py --plan <plan dir>/plan.json --out <set dir>``.
 
-1. ``event_slots.py --split test --seed <plan seed> --table-seed <base seed> --out <plan dir>``
-2. ``formal_questions.py --plan <plan dir>/plan.json --out <set dir>``
-3. ``formal_questions.py ... --package <writer dir>``; writer sessions, each
-   alone in that directory, until the final check passes.
-4. ``formal_questions.py ... --written <writer dir>/out --review <review dir>``;
-   the reviewer, alone in that directory.
-5. ``writing/check_corpus.py --drafts <writer>/drafts --slots <set dir>/slot_data.json
-   --pool dev --out <corpus dir> --redact``
-6. ``formal_questions.py --plan <plan dir>/plan.json --out <set dir>
-   --written <corpus dir> --data <plan dir>/sales_data.csv``
+====  ========  ===============================================================
+step  session   command
+====  ========  ===============================================================
+1     builder   ``event_slots.py --split test --seed <plan seed> --table-seed
+                <base seed> --out <plan dir>``
+2     builder   ``Q --package <writer>``
+3     writer    ``check_corpus.py ... --status``, ``--batch N``, ``--done`` as
+                BRIEF.md says; at the end ``--out out`` (as many sessions as
+                it takes)
+4     builder   ``formal_questions.py --drafts <writer>/drafts`` (near-copies of
+                development documents; also between batches)
+5     builder   ``Q --written <writer>/out --review <reviewer>``
+6     reviewer  ``review_check.py --status``, ``--done`` as REVIEW_BRIEF.md says
+                (as many sessions as it takes)
+7     builder   ``formal_questions.py --findings <reviewer> --written
+                <writer>/out``: if it carries no finding, go to step 9
+8     writer    fixes or disputes, ``check_corpus.py ... --responses``, removes
+                ``out/`` and runs the final check again; then step 5, which
+                takes the changes and disputes to the reviewer, and 6 and 7.
+                If every finding is disputed and none upheld, step 7 carries
+                nothing and the loop ends
+9     builder   ``check_corpus.py --drafts <writer>/drafts --slots
+                <set dir>/slot_data.json --pool dev --out <corpus dir> --redact``
+10    builder   ``Q --written <corpus dir> --data <plan dir>/sales_data.csv``
+====  ========  ===============================================================
+
+Outside the writer's and reviewer's folders, steps 4, 5, 7, 9 and 10 print only
+pass or fail and counts.
 
     python formal_questions.py --plan <plan.json> --out <dir>
     python formal_questions.py --plan <plan.json> --out <dir> --written <corpus dir> --data <sales_data.csv>
@@ -69,6 +89,7 @@ import check_corpus  # noqa: E402
 import dev_questions  # noqa: E402
 import event_slots  # noqa: E402
 import formal_terms  # noqa: E402
+import review_check  # noqa: E402
 
 ENDINGS = ("cancelled", "moved", "restored_withdrawn")
 DEV_CORPORA = tuple(_HERE / name for name in ("dev", "dev_hard", "dev_hard2", "dev_hard3"))
@@ -120,7 +141,15 @@ def reference(terms: Mapping) -> dict:
     }
 
 
-def _endings(events: list[Mapping], cells: set, rng: random.Random) -> list[dict]:
+def _leaves_room(cell: tuple[str, str], cells: set, barred: set) -> bool:
+    """Whether ``cell`` can be taken by a moved arrangement or a look-alike: a
+    month with slots keeps a region where its ``other_region`` documents can be."""
+    region, month = cell
+    return not any(m == month for _, m in cells) or any(
+        r != region and (r, month) not in cells | barred for r in check_corpus.REGIONS)
+
+
+def _endings(events: list[Mapping], cells: set, barred: set, rng: random.Random) -> list[dict]:
     """One ending per event, the three as even as they go; a moved one with its month."""
     endings = [ENDINGS[i % len(ENDINGS)] for i in range(len(events))]
     free = []
@@ -130,12 +159,24 @@ def _endings(events: list[Mapping], cells: set, rng: random.Random) -> list[dict
     for _ in range(1000):
         rng.shuffle(endings)
         if all(ending != "moved" or months for ending, months in zip(endings, free)):
-            return [{"ending": x} | ({"to_month": rng.choice(months)} if x == "moved" else {})
-                    for x, months in zip(endings, free)]
+            out, taken = [], set(barred)
+            for x, e, months in zip(endings, events, free):
+                if x != "moved":
+                    out.append({"ending": x})
+                    continue
+                room = [m for m in months if _leaves_room((e["region"], m), cells, taken)]
+                if not room:
+                    break
+                out.append({"ending": x, "to_month": rng.choice(room)})
+                taken.add((e["region"], out[-1]["to_month"]))
+            else:
+                barred |= taken
+                return out
     raise ValueError("the moved arrangements do not fit")
 
 
-def _look_alikes(event: Mapping, terms: Mapping, cells: set, used: set, rng: random.Random) -> list[dict]:
+def _look_alikes(event: Mapping, terms: Mapping, cells: set, used: set, barred: set,
+                 rng: random.Random) -> list[dict]:
     """Two sets of terms that share two of group, year and period with the
     event's and resolve to a region and month that are no slot: one with another
     group and one of another year. Where one of the two has no place left, the
@@ -153,13 +194,14 @@ def _look_alikes(event: Mapping, terms: Mapping, cells: set, used: set, rng: ran
     out = []
     for order in (("group", "year", "period"), ("year", "group", "period")):
         for kind in order:
-            choice = [c for c in alike[kind] if c not in cells and c not in used]
+            choice = [c for c in alike[kind] if c not in cells and c not in used and _leaves_room(c, cells, barred)]
             if choice:
                 break
         else:
             raise ValueError("no place for a look-alike")
         cell = rng.choice(choice)
         used.add(cell)
+        barred.add(cell)
         out.append(formal_terms.term(terms, *cell))
     return out
 
@@ -250,10 +292,13 @@ def slot_data(plan: Mapping, subset: list[str] | None = None, background: int | 
     by_ref = dev_questions.refs(plan)
     rows = dev_questions.slot_data(plan)
     cells = {(s["region"], s["month"]) for s in by_ref.values()}
-    endings = {}
+    if max(Counter(month for _, month in cells).values()) == len(formal_terms.REGIONS):
+        # no region is left for those slots' other_region documents
+        raise ValueError("a month holds a slot in every region")
+    endings, barred = {}, set()
     for form in ("chain_applied", "chain_not_applied"):
         mine = [ref for ref, s in by_ref.items() if s.get("form") == form]
-        endings |= dict(zip(mine, _endings([by_ref[ref] for ref in mine], cells, rng)))
+        endings |= dict(zip(mine, _endings([by_ref[ref] for ref in mine], cells, barred, rng)))
     used: set = set()
     for row in rows:
         ref, s = row["ref"], by_ref[row["ref"]]
@@ -265,7 +310,7 @@ def slot_data(plan: Mapping, subset: list[str] | None = None, background: int | 
         elif form == "indirect":
             row["indirect"] = formal_terms.term(plan["terms"], s["region"], s["month"]) | {
                 "measure": s["metric"], "direction": s["direction"],
-                "look_alikes": _look_alikes(s, plan["terms"], cells, used, rng)}
+                "look_alikes": _look_alikes(s, plan["terms"], cells, used, barred, rng)}
     seed = f"{plan['seed']}:{plan['attempt']}"
     allot(rows, random.Random(f"counts:{seed}"))
     kinds = BACKGROUND_KINDS
@@ -412,11 +457,71 @@ def writer_package(writer: Mapping, folder: Path) -> None:
     (folder / "slot_data.json").write_text(json.dumps(writer, indent=1) + "\n", encoding="utf-8")
 
 
-def review_package(written: Path, writer: Mapping, folder: Path) -> int:
-    """The reviewer's directory from the writer's ``out/``: what REVIEW_BRIEF.md names."""
-    _empty(folder)
-    shutil.copyfile(_HERE / "writing" / "REVIEW_BRIEF.md", folder / "REVIEW_BRIEF.md")
-    shutil.copytree(written / "corpus", folder / "documents")
+def _jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def _draft_of(documents: Path, drafts: Path) -> dict[str, str]:
+    """``{document file: draft file}``, told apart by their text."""
+    by_text = {p.read_text(encoding="utf-8").strip(): p.name for p in drafts.glob("*.txt")}
+    return {p.name: by_text[p.read_text(encoding="utf-8").strip()] for p in documents.glob("*.txt")
+            if p.read_text(encoding="utf-8").strip() in by_text}
+
+
+def _rename(text: str, names: Mapping[str, str]) -> str:
+    for old in sorted(names, key=len, reverse=True):
+        text = text.replace(old, names[old])
+    return text
+
+
+def _answered(home: Path) -> tuple[dict, dict]:
+    """``(carried.json, latest response by id)``; the last round must be answered."""
+    carried = json.loads((home / "carried.json").read_text(encoding="utf-8")) if (home / "carried.json").exists() \
+        else {"ids": [], "last": []}
+    responses = {r["id"]: r for r in _jsonl(home / "responses.jsonl")}
+    if carried["last"]:
+        round_ = [f for f in _jsonl(home / "review_findings.jsonl") if f["id"] in carried["last"]]
+        problems = check_corpus.response_problems(
+            round_, [r for i, r in responses.items() if i in carried["last"]],
+            check_corpus.draft_state(home / "drafts") != carried["state"])
+        if problems:
+            raise ValueError(f"the writer has not answered the findings: {len(problems)} problems")
+    return carried, responses
+
+
+def review_package(written: Path, writer: Mapping, folder: Path) -> dict:
+    """The reviewer's directory from the writer's ``out/``: what REVIEW_BRIEF.md
+    names. A second time, the changed documents and the disputes go into it; the
+    notes of what has not changed stay."""
+    home = written.parent
+    update = (folder / "REVIEW_BRIEF.md").exists()
+    if not update:
+        _empty(folder)
+    old = {p.name: p.read_bytes() for p in (folder / "documents").glob("*.txt")} if update else {}
+    new = {p.name: p.read_bytes() for p in (written / "corpus").glob("*.txt")}
+    disputes = []
+    if update:
+        if (home / "drafts").exists() and len(_draft_of(written / "corpus", home / "drafts")) != len(new):
+            raise ValueError("out/ is not what drafts/ holds: run the final check again")
+        _, responses = _answered(home)
+        ids = json.loads((home / "ids.json").read_text(encoding="utf-8"))
+        names = {draft: f"{doc_id}.txt" for draft, doc_id in ids.items()}
+        sent = {d["id"] for d in _jsonl(folder / "disputes.jsonl")}
+        for f in _jsonl(home / "review_findings.jsonl"):
+            r = responses.get(f["id"])
+            if r and r["action"] == "disputed" and f["id"] not in sent:
+                disputes.append({"id": f["id"], "file": names.get(f["file"]), "ref": f.get("ref"),
+                                 "problem": f["problem"], "note": _rename(f["note"], names),
+                                 "writer_reason": _rename(r["reason"], names)})
+    for name in ("REVIEW_BRIEF.md", "review_check.py"):
+        shutil.copyfile(_HERE / "writing" / name, folder / name)
+    (folder / "documents").mkdir(exist_ok=True)
+    for name in set(old) - set(new):
+        (folder / "documents" / name).unlink()
+    for name, data in new.items():
+        (folder / "documents" / name).write_bytes(data)
     slots = [{k: v for k, v in row.items() if k != "documents"} for row in writer["slots"]]
     for row in slots:
         if "chains" in row:
@@ -424,7 +529,51 @@ def review_package(written: Path, writer: Mapping, folder: Path) -> int:
     (folder / "slot_data.json").write_text(
         json.dumps({"reference": writer["reference"], "slots": slots}, indent=1) + "\n", encoding="utf-8")
     shutil.copyfile(written / "causes.json", folder / "causes.json")
-    return len(list((folder / "documents").iterdir()))
+    changed = {n for n in set(old) & set(new) if old[n] != new[n]}
+    gone = changed | (set(old) - set(new))
+    if gone and (folder / "notes.jsonl").exists():  # a changed document needs a new note
+        kept = [x for x in (folder / "notes.jsonl").read_text(encoding="utf-8").splitlines()
+                if x.strip() and not any(f'"{name}"' in x for name in gone)]
+        (folder / "notes.jsonl").write_text("".join(x + "\n" for x in kept), encoding="utf-8")
+    if disputes:
+        with (folder / "disputes.jsonl").open("a", encoding="utf-8") as out:
+            out.writelines(json.dumps(d) + "\n" for d in disputes)
+    return {"documents": len(new), "changed": len(changed), "added": len(set(new) - set(old)) if update else 0,
+            "removed": len(set(old) - set(new)), "disputes": len(disputes)}
+
+
+def carry_findings(folder: Path, written: Path) -> dict:
+    """The reviewer's findings, and disputed ones it upheld, into the writer's
+    directory under the draft file names. Only a finished review is carried."""
+    home = written.parent
+    review = review_check.Review(folder)
+    if review.next()[0] != "nothing" or review.problems or review.finding_problems():
+        raise ValueError("the review is not finished")
+    carried, _ = _answered(home)
+    names = _draft_of(folder / "documents", home / "drafts")
+    if len(names) != len(review.documents):
+        raise ValueError("drafts/ has changed since the reviewer's documents were made")
+    ids = dict(names) | {k.removesuffix(".txt"): v for k, v in names.items()}
+    found = []
+    for line, f in enumerate(review.findings, 1):
+        key = "F" + hashlib.sha1(f"{line}:{json.dumps(f, sort_keys=True)}".encode()).hexdigest()[:8]
+        found.append((key, f, f["note"]))
+    for d in review.disputes:
+        v = review.verdicts[d["id"]]
+        if v["upheld"]:
+            f = {"file": d["file"], "ref": d.get("ref"), "problem": d["problem"], "sure": True}
+            found.append((d["id"] + "+", f, v["reason"]))
+    new = [{"id": key, "file": names.get(f["file"]) if f["file"] else None, "ref": f.get("ref"),
+            "problem": f["problem"], "sure": f["sure"], "note": _rename(note, ids)}
+           for key, f, note in found if key not in carried["ids"]]
+    if new:
+        with (home / "review_findings.jsonl").open("a", encoding="utf-8") as out:
+            out.writelines(json.dumps(f) + "\n" for f in new)
+    carried = {"ids": carried["ids"] + [f["id"] for f in new], "last": [f["id"] for f in new],
+               "state": check_corpus.draft_state(home / "drafts")}
+    (home / "carried.json").write_text(json.dumps(carried) + "\n", encoding="utf-8")
+    return {"findings carried": len(new), "of them upheld disputes": sum(f["id"].endswith("+") for f in new),
+            "doubts": sum(not f["sure"] for f in new)}
 
 
 def _run(args) -> list[str]:
@@ -434,6 +583,8 @@ def _run(args) -> list[str]:
         if found:
             raise ValueError(f"{found} drafts are nearly the same as a development document")
         return [f"drafts compared with the development corpora: {len(docs)}, none nearly the same"]
+    if args.findings:
+        return [f"{k}: {n}" for k, n in carry_findings(args.findings, args.written).items()]
     plan = json.loads(args.plan.read_text(encoding="utf-8"))
     subset = args.subset.split(",") if args.subset else None
     writer = slot_data(plan, subset, args.background)
@@ -453,7 +604,8 @@ def _run(args) -> list[str]:
     if args.review:
         if not args.written:
             raise ValueError("--review needs --written")
-        return [f"reviewer's directory made: {review_package(args.written, writer, args.review)} documents"]
+        counts = review_package(args.written, writer, args.review)
+        return ["reviewer's directory written"] + [f"{k}: {n}" for k, n in counts.items()]
     if not args.written:
         load = writing_load(writer)
         low, high = (sum(x[i] for x in load.values()) for i in (0, 1))
@@ -482,11 +634,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--background", type=int, help="with --subset: how many background documents")
     ap.add_argument("--package", type=Path, help="also make the writer's directory here")
     ap.add_argument("--review", type=Path, help="with --written: make the reviewer's directory here")
+    ap.add_argument("--findings", type=Path, help="with --written: carry the findings of this reviewer's directory")
     ap.add_argument("--drafts", type=Path, help="only count drafts that are nearly a development document")
     ap.add_argument("--show", action="store_true", help="on failure, say what failed (names slots)")
     args = ap.parse_args(argv)
-    if not args.drafts and not (args.plan and args.out):
-        ap.error("--plan and --out, or --drafts")
+    if args.findings and not args.written:
+        ap.error("--findings needs --written")
+    if not (args.drafts or args.findings) and not (args.plan and args.out):
+        ap.error("--plan and --out, or --drafts, or --findings")
     if args.data and not args.written:
         ap.error("--data needs --written")
     try:

@@ -45,11 +45,15 @@ read all its documents first and finish it so that only the last settles it.
 
 For each batch, in order:
 
-1. Before writing, read `names.txt` (the names taken so far, if it exists) and
-   give every new programme a name that is not in it.
-2. Write one document at a time: save the file, then add its line to
-   `drafts/manifest.jsonl` (and, for a documented slot, its sentence to
-   `drafts/causes.json`) before you start the next.
+1. Before writing, read `names.txt` (the programme names taken so far) and
+   `cast.txt` (people and everyday schemes), if they exist. Give every new
+   programme a name that is not in `names.txt`.
+2. Write in groups of at most five documents: for each, save the file and add its
+   line to `drafts/manifest.jsonl` right away, and add to `drafts/causes.json`
+   the sentence of a documented slot, before you start the next group. A batch
+   with no documented slot needs no sentence. Add every person you name, with job
+   and region, and every everyday scheme, to `cast.txt`, one line each. The same
+   job is held by the same person unless a document says it changed hands.
 3. Run `python3 check_corpus.py --drafts drafts --slots slot_data.json --batch N`
    and fix until it passes. It checks every document written so far; the figures
    it prints about the whole set are progress, not failures.
@@ -100,11 +104,17 @@ customers, more visits or more salespeople are wrong.
   order** changes, so order value and item count move together. Examples of the
   kind: a temporary minimum or maximum quantity per order, a case-size
   requirement, an allocation limit, a buy-in-multiples programme. **Not** a price
-  change or a discount.
+  change or a discount. Where an order is below a minimum or between multiples,
+  say that it is **made up** to the required number: never refused, and never
+  split into several orders, which would change the number of records.
 * `measure: units`: order value stays the same and the **number of items supplied
   for it** changes. Examples of the kind: a temporary change of pack size at the
   same order price, extra items included at no charge, items removed from a
-  standard kit at the same price.
+  standard kit at the same price (one item fewer is enough).
+
+Never state how many items a pack, case or kit **normally** holds as a rule of
+the company. Say how the number changes against what the label or list says
+(two fewer than the number on the label), with examples if you like.
 
 Give every reason its own distinctive name (a named programme or notice), vary
 the mechanisms, and make each one clearly temporary.
@@ -122,6 +132,10 @@ the mechanisms, and make each one clearly temporary.
 | `other_time` | every slot, exactly 1 | A programme of the same kind as a reason, under another name, in the same region but in a month that **no** slot of that region has | that region; its own month |
 | `other_region` | every slot, exactly 1 | A programme of the same kind, under another name, in the same month but in a region that has **no** slot that month | that region; that month |
 | `background` | each entry of the batches | Ordinary company life. Nothing that could change what a sales record contains | those of its entry |
+
+An `other_time` or `other_region` programme must also stay clear of every month
+that an arrangement moves to (`to_month`, in its region) and of every region and
+month that a `look_alike` in `slot_data.json` resolves to.
 
 How many documents of each role a slot gets is given: `documents` in the slot,
 and `links` in each entry of `chains` for its `chain` documents. Write exactly
@@ -141,6 +155,9 @@ arrangement applied in the slot's month (`in_force`) or not (`not_in_force`).
 A reader must be able to tell, from all the documents of a chain, exactly one
 outcome, and must not be able to tell it from any one of them but the last.
 
+* A step need not have a document of its own: a later document may mention it
+  with its date. With three documents, an arrangement that ends `moved` may be
+  reinstated and moved by the last one.
 * Each arrangement is told in **three or four documents of different kinds**
   (`links` of them are `chain` documents),
   each announcing, cancelling, reinstating, moving or confirming it. For the real
@@ -156,9 +173,12 @@ outcome, and must not be able to tell it from any one of them but the last.
 
   | `ending` | the last document |
   |---|---|
-  | `cancelled` | cancels it; it runs at no time |
+  | `cancelled` | cancels the arrangement itself; it runs at no time |
   | `moved` | moves the whole arrangement to `to_month`, which it names with its year |
-  | `restored_withdrawn` | withdraws an earlier reinstatement of a cancelled arrangement; it runs at no time |
+  | `restored_withdrawn` | withdraws an earlier reinstatement, as such; it runs at no time |
+
+  Before the last document, either kind may have been cancelled and reinstated.
+  The two differ only in what the last document takes back.
 
 * A later document names the arrangement and may point to an earlier decision by
   its date. It need not repeat the region or month.
@@ -209,6 +229,8 @@ its region and month. No ordinary programme document for it.
   roles equally; an evidence document must not be recognisable by its shape.
 * An `evidence`, `other_matter`, `other_time` or `other_region` document names
   its region, month and year in the text.
+* The `evidence` document of a chain carries its date, `D Month YYYY`, before the
+  slot's month, as the first full date in its text.
 * **Never** state what happened to sales, revenue or units sold (no "sales rose"),
   no percentages, no amounts of money. State what was done, not what it led to.
 * No reference to this brief, to slots, to roles or to other documents' file names.
@@ -232,10 +254,11 @@ share both, **without anything that could change what a sales record contains**:
 
 * The words are **order, item, price, channel, customer**, singular or plural.
   Each `background` entry says which of them it uses. In every batch, each of the
-  five also appears in at least one `other_matter` document. For example: filing
+  five also appears in at least one `other_matter` document. A document may use
+  more of them than it has to. For example: filing
   of past order forms, an inventory of display items, reprinting price labels
   with unchanged prices, a survey of how a channel's staff are trained, a
-  customer newsletter about opening hours.
+  customer newsletter looking for photographs.
 * A `background` entry with `scheme: true`, and now and then an `other_matter`
   document, takes the same form as a programme: a named, dated, temporary scheme
   with a start and an end, about something harmless (a recycling drive, a
@@ -274,6 +297,26 @@ and confirm:
    `ending`, and only its last document settles it;
 5. each `indirect` and `look_alike` document resolves to exactly the `region` and
    `month` in its `terms`, and no other document gives that away.
+
+## After the review
+
+Another session reads the finished documents. What it finds comes back as
+`review_findings.jsonl` in this directory: one line each, with `id`, the draft
+`file` (or `null`), `ref`, `problem`, `sure` and a `note`. If that file is there
+and `--responses` says findings are open, answer them before anything else:
+
+1. For each finding, fix the draft documents, keeping every rule of this brief;
+   or, if you are sure the finding is wrong, dispute it.
+2. Add one line per finding to `responses.jsonl`:
+   `{"id": "F1a2b3c4d", "action": "fixed"}` or
+   `{"id": "F1a2b3c4d", "action": "disputed", "reason": "..."}`.
+   The reviewer reads the reason: say what the document says and why that is
+   right. Do not name roles, file names or what a document was written to be.
+3. Run `python3 check_corpus.py --drafts drafts --slots slot_data.json --responses`,
+   then the final check again (see "At the end"). Documents keep their ids, so
+   only what you changed is read again.
+
+Do not edit `review_findings.jsonl`, `carried.json` or `ids.json`.
 
 ## At the end
 

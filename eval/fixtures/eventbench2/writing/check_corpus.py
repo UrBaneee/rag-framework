@@ -49,6 +49,7 @@ whoever is there to write it:
     python3 check_corpus.py --drafts drafts --slots slot_data.json --status
     python3 check_corpus.py --drafts drafts --slots slot_data.json --batch 3
     python3 check_corpus.py --drafts drafts --slots slot_data.json --batch 3 --done
+    python3 check_corpus.py --drafts drafts --slots slot_data.json --responses
 
 ``--status`` says which batch is next and what of it is there. ``--batch N``
 checks everything written up to batch N: every document, the counts the slot
@@ -57,6 +58,9 @@ the whole set can show is printed as progress. ``--done`` records the batch in
 ``progress.json`` and the names in ``names.txt``; a batch is checked only when
 those before it are recorded. Slot data marked ``subset`` (a trial) holds a few
 slots: the final check then shows the whole-set figures without failing on them.
+A final check keeps each draft's document id in ``ids.json``, so that a second
+run after a review changes no id. ``--responses`` checks the answers in
+``responses.jsonl`` to the reviewer's findings in ``review_findings.jsonl``.
 
 ``--base`` adds the drafts to a finished corpus: its documents, ids and causes
 are kept, ``drafts/`` needs no ``causes.json``, the new ids are unused ones, and
@@ -393,8 +397,15 @@ def _ending_problems(docs: list[dict], by_ref: dict) -> list[str]:
         if "chains" not in s:
             continue
         own = [d for d in docs if d["slot"] == ref]
-        if any(c.get("real") for c in s["chains"]) and sum(d["role"] == "evidence" for d in own) != 1:
-            problems.append(f"{ref}: a real chain has exactly one evidence document")
+        if any(c.get("real") for c in s["chains"]):
+            evidence = [d for d in own if d["role"] == "evidence"]
+            if len(evidence) != 1:
+                problems.append(f"{ref}: a real chain has exactly one evidence document")
+            for d in evidence:
+                dated = _dated(d["text"])
+                if dated is None or dated >= dt.date.fromisoformat(s["month"] + "-01"):
+                    problems.append(f"{d['file']}: the evidence of a chain gives its date first, as D Month YYYY, "
+                                    "before the slot's month")
         (other,) = [c for c in s["chains"] if not c.get("real")]
         last = month_window(s["month"])["end"]
         for real in (True, False):
@@ -513,6 +524,15 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
     slot_cells = {(s["region"], s["month"]) for s in slots}
     documented = {s["ref"] for s in slots if s["class"] == "documented" and (only is None or s["ref"] in only)}
     due = {ref: s for ref, s in by_ref.items() if only is None or ref in only}
+    # Formal set: nothing outside a slot's own documents may sit where a chain
+    # moves to or a look-alike resolves to.
+    barred = set(slot_cells)
+    if reference:
+        for s in slots:
+            barred |= {(s["region"], c["to_month"]) for c in s.get("chains", []) if "to_month" in c}
+            looks = s.get("indirect", {}).get("look_alikes", [])
+            for terms in looks if isinstance(looks, list) else []:
+                barred.add(resolve(reference, terms["group"], terms["year"], terms["period"]))
     usable = []
     for d in docs:
         name, role, slot = d.get("file"), d.get("role"), d.get("slot")
@@ -597,11 +617,13 @@ def check(docs: list[dict], causes: dict, slots: list[dict], *, reference: dict 
             if region != s["region"] or s["month"] not in months:
                 bad("other_matter is the slot's region and overlaps its month")
         elif role == "other_time":
-            if region != s["region"] or any((region, m) in slot_cells for m in months):
-                bad("other_time is the slot's region in months no slot has")
+            if region != s["region"] or any((region, m) in barred for m in months):
+                bad("other_time is the slot's region in months no slot has"
+                    + (", nor a moved arrangement or look-alike" if reference else ""))
         elif role == "other_region":
-            if region == s["region"] or s["month"] not in months or any((region, m) in slot_cells for m in months):
-                bad("other_region is another region, the slot's month, and not a slot itself")
+            if region == s["region"] or s["month"] not in months or any((region, m) in barred for m in months):
+                bad("other_region is another region, the slot's month, and not a slot itself"
+                    + (", nor where a moved arrangement or look-alike is" if reference else ""))
 
     count = Counter((d["slot"], d["role"]) for d in usable if d["slot"])
     for ref, s in due.items():
@@ -731,7 +753,7 @@ def withhold(docs: list[dict], causes: dict, refs: list[str]) -> tuple[list[dict
             {ref: cause for ref, cause in causes.items() if ref not in refs})
 
 
-def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset()) -> None:
+def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset()) -> list[tuple[dict, str]]:
     """Documents that already have a ``doc_id`` keep it; ``taken`` ids are not drawn."""
     rng = random.Random(seed)
     kept = {int(d["doc_id"][4:]) for d in docs if "doc_id" in d} | {int(i[4:]) for i in taken}
@@ -740,9 +762,10 @@ def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset())
     numbers = [int(d["doc_id"][4:]) if "doc_id" in d else next(drawn) for d in docs]
     (out / "corpus").mkdir(parents=True)
     (out / "background").mkdir()
-    labels, roles = [], []
+    labels, roles, ids = [], [], []
     for number, d in sorted(zip(numbers, docs), key=lambda pair: pair[0]):
         doc_id = f"doc_{number:04d}"
+        ids.append((d, doc_id))
         data = (d["text"].strip() + "\n").encode("ascii")
         (out / "corpus" / f"{doc_id}.txt").write_bytes(data)
         if d["role"] == "background":
@@ -755,6 +778,7 @@ def build(docs: list[dict], out: Path, seed: int, taken: set[str] = frozenset())
                      | ({"name": d["name"]} if d["role"] in FORMAL_NAMED and "name" in d else {}))
     for name, rows in (("labels.jsonl", labels), ("roles.jsonl", roles)):
         (out / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="ascii")
+    return ids
 
 
 def _finished(folder: Path, slots: list[dict], reference: dict | None,
@@ -838,6 +862,65 @@ def _recorded(folder: Path) -> list[int]:
     return json.loads(path.read_text(encoding="utf-8"))["done"] if path.exists() else []
 
 
+def _lines(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x.strip()]
+
+
+def draft_state(folder: Path) -> dict[str, str]:
+    """Hashes of everything a fix can change."""
+    return {p.name: hashlib.sha256(p.read_bytes().strip()).hexdigest()
+            for p in sorted([*folder.glob("*.txt"), *folder.glob("*.json*")])}
+
+
+#: Words a disputed finding's reason must not say: the reviewer does not know them.
+_ROLE_WORDS = (r"(?i)\b(other_matter|other_time|other_region|look[_ -]alike|distractor|chain link|"
+               r"evidence document|[\w-]+\.txt)")
+
+
+def response_problems(findings: list[dict], responses: list[dict], changed: bool) -> list[str]:
+    """``changed``: whether any draft differs from when the findings came."""
+    latest = {r.get("id"): r for r in responses}
+    ids = {f["id"] for f in findings}
+    problems = [f"responses.jsonl: {i!r} is no finding" for i in latest if i not in ids]
+    for f in findings:
+        r = latest.get(f["id"])
+        if r is None:
+            problems.append(f"{f['id']}: no response")
+        elif r.get("action") not in ("fixed", "disputed"):
+            problems.append(f"{f['id']}: action is fixed or disputed")
+        elif r["action"] == "disputed":
+            reason = r.get("reason")
+            if not isinstance(reason, str) or len(reason.split()) < 5:
+                problems.append(f"{f['id']}: a disputed finding has a reason of five words or more")
+            elif re.search(_ROLE_WORDS, reason):
+                problems.append(f"{f['id']}: the reason names no role and no file")
+    if not changed and any(r.get("action") == "fixed" for r in latest.values()):
+        problems.append("findings are answered fixed, but no draft has changed since they came")
+    return problems
+
+
+def _responses(args) -> int:
+    here = args.drafts.parent
+    findings = _lines(here / "review_findings.jsonl")
+    carried = json.loads((here / "carried.json").read_text(encoding="utf-8")) if (here / "carried.json").exists() else {}
+    round_ = [f for f in findings if f["id"] in carried.get("last", [])]
+    known = {f["id"] for f in findings}
+    responses = [r for r in _lines(here / "responses.jsonl") if r.get("id") not in known
+                 or r.get("id") in carried.get("last", [])]
+    problems = response_problems(round_, responses, draft_state(args.drafts) != carried.get("state"))
+    if problems:
+        if not args.redact:
+            print("\n".join(problems))
+        unanswered = len({f["id"] for f in round_} - {r.get("id") for r in responses})
+        print(f"failed: {len(problems)} problems; {unanswered} findings unanswered")
+        return 1
+    disputed = len({r["id"] for r in responses if r["action"] == "disputed"})
+    print(f"passed: {len(round_)} findings of this round answered, {disputed} of them disputed")
+    return 0
+
+
 def _have_and_want(docs: list[dict], slot: dict) -> list[tuple[str, int, int]]:
     own = [d for d in docs if d.get("slot") == slot["ref"]]
     out = [(role, sum(d.get("role") == role for d in own), n) for role, n in slot["documents"].items()]
@@ -891,6 +974,12 @@ def batch_problems(docs: list[dict], causes: dict, data: dict, number: int) -> l
 def _status(args, data: dict) -> int:
     docs, _, problems = _read_drafts(args.drafts)
     done = _recorded(args.drafts.parent)
+    here = args.drafts.parent
+    answered = {r.get("id") for r in _lines(here / "responses.jsonl")}
+    waiting = [f for f in _lines(here / "review_findings.jsonl") if f["id"] not in answered]
+    if waiting:
+        print(f"the review found things: {len(waiting)} findings in review_findings.jsonl are unanswered; "
+              'see "After the review"')
     left = [b for b in data["batches"] if b["batch"] not in done]
     print(f"batches recorded: {len(done)} of {len(data['batches'])}; documents in drafts/: {len(docs)}")
     if not left:
@@ -908,6 +997,12 @@ def _status(args, data: dict) -> int:
     missing = [e["id"] for e in batch["background"] if f"{e['id']}.txt" not in there]
     print(f"  background: {len(batch['background']) - len(missing)} of {len(batch['background'])}"
           + (f", to write: {' '.join(missing)}" if missing else ""))
+    causes = _read_drafts(args.drafts)[1]
+    refs = {ref for b in data["batches"] if b["batch"] <= batch["batch"] for ref in b["slots"]}
+    unsaid = [s["ref"] for s in data["slots"] if s["ref"] in refs and s["class"] == "documented"
+              and s["ref"] not in causes]
+    if unsaid:
+        print(f"  causes.json: a sentence is still wanted for {' '.join(unsaid)}")
     for line in problems:
         print(line)
     return 0
@@ -946,6 +1041,8 @@ def _run(args, ap) -> int:
     whole = not (reference and data.get("subset"))
     if args.status:
         return _status(args, data)
+    if args.responses:
+        return _responses(args)
     if args.batch is not None:
         return _batch(args, data)
 
@@ -963,8 +1060,9 @@ def _run(args, ap) -> int:
         return 0
 
     rows = [json.loads(x) for x in (args.drafts / "manifest.jsonl").read_text(encoding="utf-8").splitlines() if x]
+    own = args.drafts / "causes.json"  # not there when no slot is documented
     base, causes = read_base(args.base) if args.base else (
-        [], json.loads((args.drafts / "causes.json").read_text(encoding="utf-8")))
+        [], json.loads(own.read_text(encoding="utf-8")) if own.exists() else {})
     taken = {d["doc_id"] for d in base}
     if args.withhold:
         base, causes = withhold(base, causes, args.withhold)
@@ -994,8 +1092,18 @@ def _run(args, ap) -> int:
         print(length_report(docs))
     if problems:
         return failed(problems)
-    build(docs, args.out, args.id_seed if args.id_seed is not None else random.SystemRandom().randrange(2**62),
-          taken)
+    # Formal set, the writer's own final check: a draft keeps the id it got
+    # before, so that a review can tell what changed.
+    kept = args.drafts.parent / "ids.json" if reference and not (args.pool or args.base) else None
+    ids = json.loads(kept.read_text(encoding="utf-8")) if kept and kept.exists() else {}
+    if kept:
+        docs = [d | ({"doc_id": ids[d["file"]]} if d["file"] in ids else {}) for d in docs]
+        taken |= set(ids.values())
+    built = build(docs, args.out, args.id_seed if args.id_seed is not None
+                  else random.SystemRandom().randrange(2**62), taken)
+    if kept:
+        ids |= {d["file"]: doc_id for d, doc_id in built}
+        kept.write_text(json.dumps(ids, indent=1) + "\n", encoding="ascii")
     (args.out / "causes.json").write_text(json.dumps(causes, indent=1) + "\n", encoding="ascii")
     print(f"passed: {len(docs)} documents, {sum(len(d['text'].split()) for d in docs)} words")
     return 0
@@ -1015,13 +1123,14 @@ def main(argv=None) -> int:
     ap.add_argument("--status", action="store_true", help="formal set: the next batch and what of it is there")
     ap.add_argument("--batch", type=int, help="formal set: check what is written up to this batch")
     ap.add_argument("--done", action="store_true", help="with --batch: record it, if it passes")
+    ap.add_argument("--responses", action="store_true", help="formal set: check the answers to the review")
     ap.add_argument("--redact", action="store_true", help="print pass or fail and counts only")
     args = ap.parse_args(argv)
     if (args.withhold or args.drop) and not args.base:
         ap.error("--withhold and --drop need --base")
-    if args.status or args.batch is not None:
+    if args.status or args.responses or args.batch is not None:
         if not args.drafts or args.out or args.base or args.pool or args.built:
-            ap.error("--status and --batch go with --drafts and --slots")
+            ap.error("--status, --batch and --responses go with --drafts and --slots")
     elif args.done:
         ap.error("--done goes with --batch")
     elif args.built:

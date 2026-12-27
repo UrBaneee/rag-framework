@@ -58,6 +58,39 @@ if argv == ["--version"]:
 if argv == ["login", "status"]:
     print("Logged in using ChatGPT", file=sys.stderr); sys.exit()
 
+if argv[0] == "app-server":
+    account = {"reads": 0}
+    path = BOX / "account.json"
+    if path.exists():
+        account = json.loads(path.read_text())
+    account["reads"] += 1
+    path.write_text(json.dumps(account))
+    stalled = (BOX / "stalled").exists()
+    for line in sys.stdin:
+        message = json.loads(line)
+        if message.get("id") == 1:
+            emit({"id": 1, "result": {"userAgent": "fake"}})
+        elif message.get("method") == "account/rateLimits/read":
+            if "unreadable" in scenario:
+                emit({"id": 2, "error": {"code": -1, "message": "no"}})
+                continue
+            used, balance = 3, "1234.5"
+            if "full_window" in scenario and account["reads"] == 4:
+                used = 90
+            if "spend_after" in scenario and account["reads"] >= scenario["spend_after"]:
+                balance = "1234.4"
+            if "spend_in_session" in scenario and stalled:
+                balance = "1234.4"
+            if "fill_in_session" in scenario and stalled and once("fill_in_session"):
+                used = 96
+            window = {"usedPercent": used, "windowDurationMins": 300, "resetsAt": int(time.time()) - 5}
+            bucket = {"limitId": "codex", "primary": window, "secondary": dict(window, usedPercent=1),
+                      "credits": {"hasCredits": True, "unlimited": False, "balance": balance},
+                      "rateLimitReachedType": None, "spendControlReached": False, "planType": "plus"}
+            emit({"id": 2, "result": {"rateLimits": bucket, "rateLimitsByLimitId": {"codex": bucket},
+                                      "ordinaryUsageAllowed": True, "accountId": "acct-secret"}})
+    sys.exit()
+
 claude = argv[0] == "-p"
 folder = Path.cwd()
 role = folder.name
@@ -162,6 +195,10 @@ if role == "reviewer":
         fail("You've hit your usage limit. Try again at 3:00 PM.")
     review = rc.Review(folder)
     kind, work = review.next()
+    if "spend_in_session" in scenario or ("fill_in_session" in scenario and once("stall_fill")):
+        (BOX / "stalled").write_text(str(os.getpid()))
+        time.sleep(600)
+    (BOX / "stalled").unlink(missing_ok=True)
     stall("stall_review")
     if kind == "read":
         with Path("notes.jsonl").open("a") as out:
@@ -227,7 +264,7 @@ class Box:
 
     def command(self) -> list[str]:
         return [str(self.root), "--practice", "--plan-seed", "1", "--table-seed", "1001", *self.subset,
-                "--claude", self.program, "--codex", self.program, "--poll", "0"]
+                "--claude", self.program, "--codex", self.program, "--poll", "0", "--watch", "0.2"]
 
     def run(self) -> tuple[int, str]:
         env = dict(os.environ, ANTHROPIC_API_KEY="k", OPENAI_API_KEY="k", SOME_API_KEY="k")
@@ -310,6 +347,7 @@ def test_from_start_to_finish_with_a_limit_in_mid_batch(box):
     writer = box.calls("writer")[0]["argv"]
     assert writer[:2] == ["-p", fd.WRITE_ONE] and "claude-opus-5-6" in writer and "--restricted" in writer
     assert not any("bypass" in a.lower() or "dangerously" in a for a in writer)
+    assert "--no-session-persistence" in writer and "files claude kept under ~/.claude: 0" in said
     reviewer = box.calls("reviewer")[0]["argv"]
     assert {"workspace-write", "gpt-6.3-astra", "max"} <= set(reviewer)
     settings = json.loads((box.root / "private" / "writer_settings.json").read_text())
@@ -436,6 +474,73 @@ def test_paid_use_stops_at_once(box, events, expected):
     box.scenario(events)
     code, said = box.run()
     assert code == 1 and expected in said
+
+
+def _no_account(said: str) -> None:
+    for secret in ("1234", "acct-secret", "plus"):
+        assert secret not in said
+
+
+def test_claude_is_told_to_keep_nothing_of_its_own(tmp_path, monkeypatch):
+    run = fd.Run(fd.parse([str(tmp_path / "set")]))
+    env = run.env()
+    assert env["CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING"] == "1"
+    assert env["CLAUDE_CODE_TMPDIR"] == str(run.root / "tmp")
+    settings = run.settings("writer")
+    assert settings["bashOutputMaxChars"] == 128000 and settings["fileCheckpointingEnabled"] is False
+    assert run.root / "tmp" not in run.forbidden("writer")
+    # what is left there is counted, and nothing of it is removed
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    folder = run.root / "writer"
+    slug = re.sub(r"[^A-Za-z0-9]", "-", str(folder))
+    for name in (f".claude/projects/{slug}/a.jsonl", ".claude/file-history/abc/x@v1"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / name).write_text("x")
+    events = [{"type": "system", "subtype": "init", "session_id": "abc"}]
+    assert run.copies_kept(folder, events, 0) == 2
+    assert run.copies_kept(folder, events, time.time() + 60) == 0
+    assert (tmp_path / f".claude/projects/{slug}/a.jsonl").exists()
+
+
+def test_credits_spent_stop_the_run_for_as_long_as_they_are_missing(box):
+    box.scenario({"spend_after": 3})  # reads: at the start, before and after the first review session
+    code, said = box.run()
+    assert code == 1 and "codex credits were used" in said
+    _no_account(said)
+    assert len(box.calls("reviewer")) == 1
+    code, said = box.run()
+    assert code == 1 and "codex credits were used" in said and len(box.calls("reviewer")) == 1
+    assert box.state()["credits"] == "1234.5"
+    accepted = subprocess.run([sys.executable, str(_EB2 / "formal_driver.py"), *box.command(),
+                               "--new-credit-baseline"], capture_output=True, text=True, timeout=600)
+    assert accepted.returncode == 0, accepted.stdout
+    _no_account(accepted.stdout)
+
+
+@pytest.mark.parametrize("event,expected", [("spend_in_session", "codex credits were used"),
+                                            ("fill_in_session", None)])
+def test_a_running_codex_session_is_cut_off(box, event, expected):
+    box.scenario({event: True, "stall_fill": True})
+    code, said = box.run()
+    _no_account(said)
+    if expected:
+        assert code == 1 and expected in said and len(box.calls("reviewer")) == 1
+    else:  # near a full window: the session ends, and the step goes on later
+        assert code == 0 and "usage limit: waiting" in said, said
+
+
+def test_a_full_window_is_waited_for_before_a_session(box):
+    box.scenario({"full_window": True})  # the fourth read is before the second review session
+    code, said = box.run()
+    assert code == 0 and "usage limit: waiting" in said and "codex windows rose by" in said, said
+    _no_account(said)
+
+
+def test_no_session_without_the_limits(box):
+    box.scenario({"unreadable": True})
+    code, said = box.run()
+    assert code == 1 and "cannot be read" in said
+    assert not (box.dir / "calls.jsonl").exists()
 
 
 def test_the_formal_set_draws_its_own_seeds_and_takes_no_other(box, tmp_path, capsys):

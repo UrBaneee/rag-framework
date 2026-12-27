@@ -15,6 +15,16 @@ The folder is sealed: seeds, plan, documents, findings, session transcripts and
 tool output stay in it. What is printed, and ``log.txt``, are step names, times,
 counts and pass or fail only.
 
+Codex may go on into the account's paid credits without an error, so no codex
+session starts unless the account's limits can be read (``codex app-server``,
+no model runs), no window is at 85% and the credit balance is not lower than it
+was. While a session runs the same is watched, and it is cut off at 95% or at
+the first credit spent. A lower balance ends the run; ``--new-credit-baseline``,
+on the user's word only, accepts it.
+
+Writer sessions are started so that claude keeps no transcript or file backups
+of its own under ``~/.claude``; what is found there after a session is counted.
+
     <folder>/private/   seeds, state, tool output, backups
     <folder>/plan/      the plan and tables
     <folder>/set/       slot data, question specs, truth
@@ -47,6 +57,7 @@ import sys
 import threading
 import time
 import traceback
+from decimal import Decimal
 from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
@@ -70,6 +81,9 @@ TRIES_AT_MOST = 3  # sessions of one step that change nothing
 SESSIONS_AT_MOST = 12  # sessions that change something but record nothing new
 DRAWS_AT_MOST = 20
 SESSION_SECONDS = 3 * 3600
+WAIT_AT, CUT_AT = 85, 95  # percent of a codex window: start no session; end a running one
+LIMIT_READS = 3  # tries at reading the codex account's limits
+OUTPUT_CHARS = 128000  # the most claude takes inline before it saves a command's output in ~/.claude
 SEED_LOW, SEED_HIGH = 10**6, 2**31  # every published seed is below this
 
 WRITE_ONE = "Read BRIEF.md in this directory and follow it. Write one batch, then stop."
@@ -245,7 +259,7 @@ class Run:
             raise Stop("the folder may not be inside the repository")
         self.root.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.root, 0o700)
-        for folder in (self.private, self.sessions):
+        for folder in (self.private, self.sessions, self.root / "tmp"):
             folder.mkdir(mode=0o700, exist_ok=True)
         self.lock = (self.private / "lock").open("w")
         try:
@@ -279,6 +293,10 @@ class Run:
                                timeout=60)
         if "Logged in using ChatGPT" not in login.stdout + login.stderr:
             raise Stop("codex is not signed in with a ChatGPT account")
+        if self.args.new_credit_baseline:
+            self.state.pop("credits", None)
+            self.say("the credit balance of now is taken as the start")
+        self.check_credits(self.limits())
 
     def env(self) -> dict:
         """The environment without any provider key or host setting."""
@@ -286,6 +304,9 @@ class Run:
         keep = ("CLAUDE_CODE_OAUTH_TOKEN",)  # a subscription sign-in, not a key
         env = {k: v for k, v in os.environ.items() if k in keep or not drop.search(k)}
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
+        env["CLAUDE_CODE_DISABLE_FILE_CHECKPOINTING"] = "1"  # no backups of written files
+        env["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] = "1"
+        env["CLAUDE_CODE_TMPDIR"] = str(self.root / "tmp")  # command output stays in the sealed folder
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         return env
 
@@ -297,6 +318,133 @@ class Run:
         places += [self.root / n for n in ("private", "plan", "set", "writer", "reviewer", "reader", "corpus",
                                            "sessions", "log.txt", "manifest.json", "set_manifest.json") if n != role]
         return places
+
+    # -- the codex account -------------------------------------------------------
+    def read_limits_once(self) -> dict | None:
+        """``account/rateLimits/read`` of codex's app server: no model runs."""
+        try:
+            server = subprocess.Popen([self.args.codex, "app-server", "--forced-login-method", "chatgpt"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                      text=True, errors="replace", env=self.env(), start_new_session=True)
+        except OSError:
+            return None
+
+        def end():
+            try:
+                os.killpg(server.pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+        def send(message):
+            server.stdin.write(json.dumps(message) + "\n")
+            server.stdin.flush()
+
+        clock = threading.Timer(60, end)
+        clock.daemon = True
+        clock.start()
+        try:
+            send({"id": 1, "method": "initialize",
+                  "params": {"clientInfo": {"name": "eb2-driver", "version": "1"}}})
+            for line in server.stdout:
+                message = json.loads(line)
+                if message.get("id") == 1 and "result" in message:
+                    send({"method": "initialized"})
+                    send({"id": 2, "method": "account/rateLimits/read"})
+                elif message.get("id") in (1, 2):
+                    return message.get("result") if message.get("id") == 2 else None
+        except (OSError, ValueError, AttributeError):
+            return None
+        finally:
+            clock.cancel()
+            end()
+            server.wait()
+        return None
+
+    @staticmethod
+    def parse_limits(result) -> dict | None:
+        """The windows, whether the plan says stop, and the credit balance; None
+        if any of it cannot be told."""
+        try:
+            main = result["rateLimits"]
+            buckets = [main, *(result.get("rateLimitsByLimitId") or {}).values()]
+            windows = [(int(w["usedPercent"]), w.get("resetsAt")) for b in buckets
+                       for w in (b.get("primary"), b.get("secondary")) if w]
+            credits = main["credits"]
+            if not windows or credits["unlimited"]:
+                return None
+            if credits.get("balance") is None and credits["hasCredits"]:
+                return None
+            balance = Decimal(credits.get("balance") or "0")
+            reached = any(b.get("rateLimitReachedType") or b.get("spendControlReached") for b in buckets)
+            return {"windows": windows, "balance": balance,
+                    "reached": bool(reached) or result.get("ordinaryUsageAllowed") is False,
+                    "short": (main.get("primary") or {}).get("usedPercent"),
+                    "long": (main.get("secondary") or {}).get("usedPercent")}
+        except (KeyError, TypeError, ValueError, AttributeError, ArithmeticError):
+            return None
+
+    def limits(self) -> dict:
+        for attempt in range(LIMIT_READS):
+            if attempt:
+                time.sleep(self.args.poll / 3)
+            found = self.parse_limits(self.read_limits_once())
+            if found:
+                return found
+        raise Stop("the limits of the codex account cannot be read")
+
+    def check_credits(self, limits: dict) -> None:
+        seen = self.state.get("credits")
+        if seen is not None and limits["balance"] < Decimal(seen):
+            raise Stop("codex credits were used; the run stops")
+        self.state["credits"] = str(limits["balance"])  # the highest seen: a top-up is watched too
+        self.save()
+
+    def codex_guard(self) -> dict:
+        """Waits until a codex session may start."""
+        while True:
+            found = self.limits()
+            self.check_credits(found)
+            full = [reset for used, reset in found["windows"] if used >= WAIT_AT]
+            if not full and not found["reached"]:
+                return found
+            resets = [r for r in full if isinstance(r, (int, float))]
+            self.wait(max(resets) if resets else None)
+
+    def watch(self, over: threading.Event) -> None:
+        """While a codex session runs: ends it at the first credit spent, near a
+        full window, or when the limits can no longer be read."""
+        blind = 0
+        while not over.wait(self.args.watch):
+            found = self.parse_limits(self.read_limits_once())
+            blind = 0 if found else blind + 1
+            if over.is_set():
+                return
+            if found and found["balance"] < Decimal(self.state["credits"]):
+                self.cut = "credits"
+            elif found and (found["reached"] or max(u for u, _ in found["windows"]) >= CUT_AT):
+                self.cut = "limit"
+            elif blind >= LIMIT_READS:
+                self.cut = "blind"
+            else:
+                continue
+            self.kill_child()
+            return
+
+    # -- what claude keeps of its own --------------------------------------------
+    def copies_kept(self, folder: Path, events: list, since: float) -> int:
+        """Files claude wrote under ``~/.claude`` for this session: counted, never
+        opened or removed."""
+        home = Path.home() / ".claude"
+        places = [home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(folder))]
+        places += [home / kind / str(e["session_id"]) for e in events if isinstance(e, dict)
+                   and e.get("subtype") == "init" and e.get("session_id") for kind in ("file-history", "tasks")]
+        found = set()
+        for place in places:
+            try:
+                found |= {p for p in place.rglob("*") if p.is_file() and p.stat().st_mtime >= since - 1}
+            except OSError:
+                pass
+        return len(found)
 
     # -- tools -----------------------------------------------------------------
     def tool(self, script: str, *args, counts: bool = False) -> int:
@@ -368,7 +516,8 @@ class Run:
                 "sandbox": {"enabled": True, "failIfUnavailable": True, "autoAllowBashIfSandboxed": False,
                             "allowUnsandboxedCommands": False,
                             "filesystem": {"denyRead": [str(p) for p in self.forbidden(role)]}},
-                "autoMemoryEnabled": False}
+                "autoMemoryEnabled": False, "fileCheckpointingEnabled": False,
+                "bashOutputMaxChars": OUTPUT_CHARS}
 
     def command(self, role: str, prompt: str) -> list[str]:
         if role == "writer":
@@ -377,7 +526,7 @@ class Run:
             return [self.args.claude, "-p", prompt, "--model", CLAUDE_MODEL, "--safe-mode", "--restricted",
                     "--tools", "Read,Write,Edit,Glob,Grep,Bash", "--strict-mcp-config", "--disable-slash-commands",
                     "--settings", str(settings), "--permission-mode", "dontAsk", "--permission-prompts", "none",
-                    "--output-format", "stream-json", "--verbose"]
+                    "--output-format", "stream-json", "--verbose", "--no-session-persistence"]
         return [self.args.codex, "exec", "--json", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
                 "--ephemeral", "--no-read-memories", "--no-subagents", "--web-search", "disabled", "-s",
                 "workspace-write", "-m", CODEX_MODEL, "--effort", CODEX_EFFORT, "-c",
@@ -414,7 +563,8 @@ class Run:
         self.save()
         transcript, errors = self.sessions / name, self.sessions / (name + ".err")
         transcript.touch()
-        stop_now = None
+        stop_now, self.cut, since = None, None, time.time()
+        over, watcher = threading.Event(), None
         with errors.open("w") as err, transcript.open("w", encoding="utf-8") as keep:
             self.child = subprocess.Popen(self.command(role, prompt), cwd=folder, env=self.env(), text=True,
                                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err,
@@ -425,6 +575,9 @@ class Run:
             clock = threading.Timer(SESSION_SECONDS, self.kill_child)
             clock.daemon = True
             clock.start()
+            if role != "writer":
+                watcher = threading.Thread(target=self.watch, args=(over,), daemon=True)
+                watcher.start()
             try:
                 for line in self.child.stdout:
                     keep.write(line)
@@ -434,12 +587,23 @@ class Run:
                         self.kill_child()
                 code = self.child.wait()
             finally:
+                over.set()
                 clock.cancel()
                 self.kill_child()
+                if watcher:
+                    watcher.join(timeout=90)
         (self.private / "child.json").unlink(missing_ok=True)
         self.check_session()
+        if role == "writer":
+            self.say(f"  files claude kept under ~/.claude: {self.copies_kept(folder, _lines(transcript), since)}")
         if stop_now:
             raise Stop(stop_now)
+        if self.cut == "credits":
+            raise Stop("codex credits were used; the run stops")
+        if self.cut == "blind":
+            raise Stop("the limits of the codex account cannot be read")
+        if self.cut == "limit":
+            return "limit", None
         return self.outcome(role, code, _lines(transcript), errors.read_text(errors="replace"))
 
     @staticmethod
@@ -527,8 +691,15 @@ class Run:
             if total >= SESSIONS_AT_MOST:
                 raise Stop(f"{step}: {SESSIONS_AT_MOST} sessions and nothing more recorded")
             before = _hashes(self.root / role)
+            start = None if role == "writer" else self.codex_guard()
             self.say(f"{step}: session {self.state['sessions'] + 1}")
             result, reset = self.session(role, prompt())
+            if start:
+                end = self.limits()
+                self.check_credits(end)
+                if None not in (start["short"], start["long"], end["short"], end["long"]):
+                    self.say(f"  codex windows rose by {end['short'] - start['short']} (5 hours) and "
+                             f"{end['long'] - start['long']} (week) points")
             progressed = _hashes(self.root / role) != before
             self.say(f"  {result}, {'something' if progressed else 'nothing'} changed")
             if result == "limit":
@@ -777,6 +948,9 @@ def parse(argv=None) -> argparse.Namespace:
     ap.add_argument("--claude", default=CLAUDE)
     ap.add_argument("--codex", default=CODEX)
     ap.add_argument("--poll", type=float, default=900, help="seconds between tries at a used-up limit")
+    ap.add_argument("--watch", type=float, default=60, help="seconds between looks at a running codex session")
+    ap.add_argument("--new-credit-baseline", action="store_true",
+                    help="only on the user's word: take the codex credit balance of now as the start")
     args = ap.parse_args(argv)
     practice_only = (args.plan_seed, args.table_seed, args.subset, args.background)
     if not args.status:

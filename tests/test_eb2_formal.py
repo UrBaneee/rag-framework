@@ -284,12 +284,21 @@ def test_a_whole_formal_corpus_from_drafts_to_truth(plan, writer, drafts, tmp_pa
     roles = [json.loads(x) for x in (tmp_path / "corpus" / "roles.jsonl").read_text().splitlines()]
     assert len(roles) == len(docs) + pool
     role_of = {r["doc_id"]: r for r in roles}
+    slot_of = {s["id"]: ref for ref, s in dq.refs(plan).items()}
     for t in truth:
         proof = Counter(role_of[d["doc_id"]]["role"] for d in t["evidence_docs"])
         assert proof == {"chain_applied": {"evidence": 1, "chain": 2}, "indirect": {"indirect": 1}}.get(t["form"], {})
         assert all(role_of[d["doc_id"]].get("real", True) for d in t["evidence_docs"])
         assert ("cause" in t) == (t["class"] == "documented") == bool(proof)
         assert {role_of[d["doc_id"]]["role"] for d in t["distractor_docs"]} == set(dq.DISTRACTOR_ROLES)
+        # every link of the arrangement that did not apply, but the last one
+        void = {d["doc_id"] for d in t["void_docs"]}
+        chain = sorted((r for r in roles if r["role"] == "chain" and not r["real"]
+                        and r["slot"] == slot_of[t["event_id"]]), key=lambda r: r["step"])
+        assert bool(chain) == t["form"].startswith("chain_")
+        assert void == {r["doc_id"] for r in chain[:-1]} and len(void) == (2 if chain else 0)
+        assert all(d["source_file"] == d["doc_id"] + ".txt" for d in t["void_docs"])
+        assert not void & {d["doc_id"] for d in t["evidence_docs"] + t["distractor_docs"]}
 
 
 def _damage(docs, damage):
@@ -354,6 +363,17 @@ def test_a_redacted_failure_says_only_how_many(writer, drafts, tmp_path, capsys)
     (tmp_path / "drafts" / "manifest.jsonl").write_text("not json: s01 East\n")
     assert cc.main(args) == 1
     assert capsys.readouterr().out == "failed: could not run (JSONDecodeError)\n"
+
+
+def test_void_documents_go_by_step_not_by_listing_order():
+    def link(doc_id, step, real):
+        return {"doc_id": doc_id, "role": "chain", "step": step, "real": real}
+
+    links = [link("doc_0004", 4, False), link("doc_0009", 1, False), link("doc_0001", 3, False),
+             link("doc_0002", 2, False), link("doc_0003", 2, True), {"doc_id": "doc_0005", "role": "look_alike"},
+             {"doc_id": "doc_0006", "role": "evidence"}]
+    assert fq.void_documents(links) == ["doc_0001", "doc_0002", "doc_0009"]
+    assert fq.void_documents(links[4:]) == []
 
 
 def test_the_depot_names_are_company_facts_and_programme_names_stay_refused(writer, drafts):

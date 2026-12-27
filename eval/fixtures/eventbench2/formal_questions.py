@@ -13,7 +13,9 @@ event is told (``form``) and with which internal terms:
   ``question_specs.jsonl`` (80 attribution, 20 localization) and ``truth.jsonl``.
   A truth row has ``form`` (chain_applied, chain_not_applied, indirect or
   no_change); the two questions of an event share ``event_id``. These two fields
-  are what maeda-dabstep's statistics group by.
+  are what maeda-dabstep's statistics group by. ``void_docs`` (#128, appendix
+  SS.30; empty where there is none) lists the documents of the event's
+  arrangement that ends not in force, all but its last, which says so.
 
 The corpus is checked again as a whole, and its new documents are compared with
 every development corpus: none may be nearly the same text. With ``--data`` each
@@ -174,6 +176,13 @@ def slot_data(plan: Mapping) -> dict:
     return {"format": check_corpus.FORMAL_FORMAT, "reference": reference(plan["terms"]), "slots": rows}
 
 
+def void_documents(links: list[Mapping]) -> list[str]:
+    """Ids of the chain that ends not in force, without its last link: that one
+    says how it ends, so citing it is right. The real chain stays evidence."""
+    void = sorted((r for r in links if r["role"] == "chain" and not r["real"]), key=lambda r: r["step"])
+    return sorted(r["doc_id"] for r in void[:-1])
+
+
 def build(plan: Mapping, causes: Mapping[str, str], roles: list[Mapping]) -> tuple[list, list[dict]]:
     """``(specs, truth rows)`` of the finished corpus."""
     by_ref = dev_questions.refs(plan)
@@ -195,6 +204,7 @@ def build(plan: Mapping, causes: Mapping[str, str], roles: list[Mapping]) -> tup
             out["cause"] = causes[ref]
         out["evidence_docs"] = [{"doc_id": i, "source_file": f"{i}.txt"} for i in proof]
         out["distractor_docs"] = dev_questions._documents(roles, ref, dev_questions.DISTRACTOR_ROLES)
+        out["void_docs"] = [{"doc_id": i, "source_file": f"{i}.txt"} for i in void_documents(mine)]
         truth.append(out)
     return specs, truth
 

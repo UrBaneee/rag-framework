@@ -15,6 +15,10 @@ The folder is sealed: seeds, plan, documents, findings, session transcripts and
 tool output stay in it. What is printed, and ``log.txt``, are step names, times,
 counts and pass or fail only.
 
+A session that names a path it may not read stops the run for good. If that was
+the check's mistake, ``formal_driver.py <folder> --recheck``, after the check is
+corrected, judges that session again and lifts the stop if nothing is left.
+
 Codex may go on into the account's paid credits without an error, so no codex
 session starts unless the account's limits can be read (``codex app-server``,
 no model runs), no window is at 85% and the credit balance is not lower than it
@@ -62,8 +66,9 @@ from pathlib import Path
 
 _HERE = Path(__file__).resolve().parent
 _REPO = _HERE.parents[2]
-sys.path.insert(0, str(_HERE / "writing"))
+sys.path[:0] = [str(_HERE), str(_HERE / "writing")]
 
+import chain_blind  # noqa: E402
 import read_check  # noqa: E402
 import review_check  # noqa: E402
 
@@ -174,17 +179,137 @@ def _strings(value):
 
 # -- what a session touched ----------------------------------------------------
 
+class _TooMany(Exception):
+    pass
+
+
+def _group(word: str, start: int) -> tuple[int, list[str]] | None:
+    """The end of the brace group that opens at ``start`` and its alternatives,
+    or None if it is not one that a shell expands."""
+    depth, commas = 0, []
+    for i in range(start, len(word)):
+        if word[i] == "{":
+            depth += 1
+        elif word[i] == "}":
+            depth -= 1
+            if not depth:
+                break
+        elif word[i] == "," and depth == 1:
+            commas.append(i)
+    else:
+        return None
+    if commas:
+        ends = [start, *commas, i]
+        return i, [word[x + 1:y] for x, y in zip(ends, ends[1:])]
+    body = word[start + 1:i]
+    numbers = re.fullmatch(r"(-?\d{1,6})\.\.(-?\d{1,6})", body)
+    letters = re.fullmatch(r"([A-Za-z])\.\.([A-Za-z])", body)
+    if not (numbers or letters):
+        return None
+    first, last = map(int, numbers.groups()) if numbers else map(ord, letters.groups())
+    values = range(min(first, last), max(first, last) + 1)
+    if len(values) > 1000:
+        raise _TooMany
+    return i, [str(v) if numbers else chr(v) for v in values]
+
+
+def _expand(word: str, out: list[str], at_most: int = 2000) -> list[str]:
+    """Every word that brace expansion makes of ``word``, into ``out``."""
+    for start in (i for i, c in enumerate(word) if c == "{"):
+        found = _group(word, start)
+        if found:
+            end, alternatives = found
+            for alternative in alternatives:
+                _expand(word[:start] + alternative + word[end + 1:], out, at_most)
+            return out
+    out.append(word)
+    if len(out) > at_most:
+        raise _TooMany
+    return out
+
+
+def _words_of(word: str) -> list[str]:
+    """What is judged of one word: all it expands to, and each alternative that
+    is itself a path. A word that cannot be expanded is judged in its pieces."""
+    pieces = [x for x in re.split(r"[{},]+", word) if x]
+    if "{" not in word:
+        return pieces
+    try:
+        expanded = _expand(word, [])
+    except (_TooMany, RecursionError):
+        return pieces
+    if expanded == [word]:
+        return pieces
+    alternatives = re.findall(r"(?<=[{,])[^{},]+", word)
+    return [x for e in expanded for x in re.split(r"[{},]+", e) if x] + alternatives
+
+
+#: Commands that open or list what they are given: for them ``/`` is the root of
+#: the disk, elsewhere it is mostly a division or prose.
+_OPENS = {"ls", "cat", "find", "grep", "rg", "fd", "head", "tail", "cp", "mv", "du", "tree", "stat", "cd", "pushd",
+          "wc", "od", "xxd", "strings", "tar", "rsync", "ln", "file", "open", "diff", "less", "more", "nl"}
+_BEFORE = {"sudo", "env", "time", "command", "exec", "xargs", "nohup", "do", "then", "else", "if", "while", "{", "!"}
+
+
+def _root_named(script: str, depth: int = 0) -> int:
+    """How many times a command is given ``/`` itself."""
+    count = len(re.findall(r"""(?:listdir|scandir|walk|chdir|Path|open|glob)\(\s*['"]/{1,2}['"]""", script))
+    try:
+        lexer = shlex.shlex(script, posix=True, punctuation_chars=";&|()`\n")
+        lexer.whitespace, lexer.commenters, lexer.whitespace_split = " \t\r", "", True
+        words = list(lexer)
+    except ValueError:  # an apostrophe in a here-document, say: cut it roughly
+        words = [w.strip("'\"") for w in re.findall(r"[;&|()`\n]|[^\s;&|()`]+", script)]
+    command: list[str] = []
+    for word in [*words, ";"]:
+        if word and not set(word) <= set(";&|()`\n"):
+            command.append(word)
+            continue
+        while command and (command[0] in _BEFORE or re.match(r"\w+=", command[0])):
+            command.pop(0)
+        if command:
+            name, given = command[0].rsplit("/", 1)[-1], command[1:]
+            if name in ("sh", "bash", "zsh") and depth < 3:
+                for flag, inner in zip(given, given[1:]):
+                    if re.fullmatch(r"-[a-z]*c", flag):
+                        count += _root_named(inner, depth + 1)
+            elif name in _OPENS:
+                if name in ("grep", "rg") and "-e" not in given:  # the first plain word is the pattern
+                    plain = next((i for i, x in enumerate(given) if not x.startswith("-")
+                                  and not (i and given[i - 1] in ("-m", "-A", "-B", "-C"))), None)
+                    given = given if plain is None else given[:plain] + given[plain + 1:]
+                if name in ("grep", "rg"):
+                    given = [x for i, x in enumerate(given) if not (i and given[i - 1] == "-e")]
+                for x in given:
+                    try:
+                        count += any(y in ("/", "//") for y in _expand(x, []))
+                    except (_TooMany, RecursionError):
+                        count += 1
+        command = []
+    return count
+
+
 def _paths_in(text: str, folder: Path) -> list[Path]:
     """The paths a command or a file argument names that are not under ``folder``."""
-    out = []
-    for token in re.split(r"""[\s'"`;|&()<>=,\[\]{}]+""", text):
-        token = token.replace("${HOME}", "~").replace("$HOME", "~")
-        if not (token.startswith(("/", "~")) or ".." in token.split("/")) or token in ("/", "//"):
-            continue
-        token = token.split("*")[0].split("?")[0] or "/"
-        path = Path(os.path.normpath(os.path.join(folder, os.path.expanduser(token))))
-        if path != folder and folder not in path.parents:
-            out.append(path)
+    text = re.sub(r"\$\{HOME\}|\$HOME\b", "~", text)
+    text = re.sub(r"""(?<=[{,])(["'])([^"'\s{},]*)\1(?=[,}])""", r"\2", text)  # {"a","b"}
+    text = re.sub(r"""(?<=[\w.\-*?/])\[[^\[\]\s'"/,]+\](?=[\w.\-*?/])""", "x", text)  # a[12]/b is one path
+    out = [Path("/")] * _root_named(text)
+    # "$d"/*.txt, ${d}/*, $(pwd)/*.py: files under a directory the command works
+    # out, not under the root; what stands inside $( ) is still judged
+    text = re.sub(r"""(\$\([^()]*\)["']?|\$\{\w+\}["']?|\$\w+["'])/(?=[\w.\-]*[*?][\w.\-*?]*(?:[\s'";|&()<>]|$))""",
+                  r"\1 ./", text)
+    for word in re.split(r"""[\s'"`;|&()<>=\[\]]+""", text):
+        for token in _words_of(word):
+            if not (token.startswith(("/", "~")) or ".." in token.split("/")) or token in ("/", "//"):
+                continue
+            # up to the first wildcard, and also as written: ``*/..`` leads on
+            cut = token.split("*")[0].split("?")[0] or "/"
+            for name in [cut] + ([token] if cut != token and ".." in token.split("/") else []):
+                path = Path(os.path.normpath(os.path.join(folder, os.path.expanduser(name))))
+                if path != folder and folder not in path.parents:
+                    out.append(path)
+                    break
     return out
 
 
@@ -204,7 +329,10 @@ def touched(events: list[dict], folder: Path, forbidden: list[Path]) -> dict:
                 given = {k: v for k, v in (part.get("input") or {}).items()
                          if k not in ("content", "old_string", "new_string", "description")
                          and not (k == "pattern" and part.get("name") == "Grep")}
-                calls.append((part.get("id"), list(_strings(given))))
+                named = list(_strings(given))
+                if part.get("name") != "Bash":  # a whole argument is a path: ``/`` too
+                    named += ["ls /" for t in named if t in ("/", "//")]
+                calls.append((part.get("id"), named))
             if part.get("type") == "tool_result" and part.get("is_error") and re.search(
                     r"(?i)denied|permission|not permitted|outside", json.dumps(part.get("content"))):
                 refused.add(part.get("tool_use_id"))
@@ -669,7 +797,72 @@ class Run:
         self.state["pending"] = None
         self.save()
         if self.state["poisoned"]:
+            self.state["stopped"] = dict(pending, changed=changed)  # what --recheck judges again
+            self.save()
             raise Stop(self.state["poisoned"])
+
+    # -- a wrong stop ------------------------------------------------------------
+    def stopped_session(self) -> dict:
+        """The session the run stopped at, with what is known of its protected
+        files: their hashes before it, or, for a stop of an earlier version of
+        this driver, which kept none, the line it logged then."""
+        if self.state.get("stopped"):
+            return self.state["stopped"]
+        found = list(self.sessions.glob(f"{self.state['sessions']:04d}-*.jsonl"))
+        lines = (self.root / "log.txt").read_text(encoding="utf-8").splitlines()
+        starts = [i for i, x in enumerate(lines) if re.search(rf"session {self.state['sessions']}$", x)]
+        said = [m for x in lines[starts[-1]:] if (m := re.search(r"protected files changed: (\d)", x))] if starts else []
+        if len(found) != 1 or not said:
+            raise Stop("the stopped session cannot be told from the folder")
+        return {"transcript": found[0].name, "role": found[0].stem.split("-", 1)[1], "protected": None,
+                "changed": said[0][1] != "0"}
+
+    def differs_from_source(self, role: str) -> bool:
+        """The protected files against what they were made from. The findings
+        and disputes, which only the builder writes, have no other source."""
+        folder, written = self.root / role, self.writer / "out"
+        same = lambda a, b: a.is_file() and b.is_file() and a.read_bytes() == b.read_bytes()
+        brief = {"writer": ("BRIEF.md", "check_corpus.py"), "reviewer": ("REVIEW_BRIEF.md", "review_check.py"),
+                 "reader": ("READ_BRIEF.md", "read_check.py")}[role]
+        if not all(same(folder / n, _HERE / "writing" / n) for n in brief):
+            return True
+        if role == "writer":
+            return not same(folder / "slot_data.json", self.set / "slot_data.json")
+        if role == "reader":
+            found = chain_blind.arrangements([(written, self.writer / "slot_data.json")])
+            expected = {f"{a['id']}/{n}": p for a in found for n, p in a["documents"].items()}
+            listed = [{k: a[k] for k in ("id", "name", "region", "month")} for a in found]
+            top, told = folder / "documents", _read_json(folder / "arrangements.json") != listed
+        else:
+            expected = {p.name: p for p in (written / "corpus").glob("*.txt")}
+            top, told = folder / "documents", not same(folder / "causes.json", written / "causes.json")
+        present = {str(p.relative_to(top)) for p in top.rglob("*") if p.is_file()}
+        return told or present != set(expected) or not all(same(top / n, p) for n, p in expected.items())
+
+    def recheck(self) -> None:
+        """Judges the stopped session again with the present code, and lifts the
+        stop only if nothing forbidden is left and no protected file changed."""
+        if self.state["poisoned"] != "a session read outside its folder":
+            raise Stop("nothing to judge again" if not self.state["poisoned"] else
+                       "this stop is not about a path: it stays")
+        stopped = self.stopped_session()
+        role, folder = stopped["role"], self.root / stopped["role"]
+        counts = touched(_lines(self.sessions / stopped["transcript"]), folder, self.forbidden(role))
+        changed = stopped["changed"] or self.differs_from_source(role) or (
+            stopped["protected"] is not None and _hashes(folder, PROTECTED[role]) != stopped["protected"])
+        self.say(f"recheck of session {self.state['sessions']}: paths outside the folder: {counts['outside']}, "
+                 f"refused: {counts['blocked']}, forbidden: {counts['forbidden']}; "
+                 f"protected files changed: {int(changed)}")
+        lifted = not counts["forbidden"] and not changed
+        self.state.setdefault("rechecks", []).append(
+            {"when": f"{dt.datetime.now():%Y-%m-%d %H:%M}", "session": self.state["sessions"], **counts,
+             "changed": changed, "lifted": lifted, "driver_sha256": _sha(Path(__file__).resolve())})
+        if lifted:
+            self.state.update(poisoned=None, stopped=None)
+        self.save()
+        if not lifted:
+            raise Stop("the stop stays")
+        self.say("recheck: the stop is lifted; give the run command to go on")
 
     def wait(self, reset) -> None:
         seconds = self.args.poll
@@ -940,6 +1133,8 @@ def parse(argv=None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("folder", type=Path)
     ap.add_argument("--status", action="store_true")
+    ap.add_argument("--recheck", action="store_true",
+                    help="after a stop for a path read: judge that session again with the present code")
     ap.add_argument("--practice", action="store_true", help="a published seed, not the formal set")
     ap.add_argument("--plan-seed", type=int)
     ap.add_argument("--table-seed", type=int)
@@ -974,8 +1169,11 @@ def main(argv=None) -> int:
     signal.signal(signal.SIGTERM, ended)
     signal.signal(signal.SIGHUP, ended)
     try:
+        if args.recheck and not (run.private / "state.json").exists():
+            print("nothing to judge again")
+            return 1
         run.open()
-        run.run()
+        run.recheck() if args.recheck else run.run()
         return 0
     except Stop as stop:
         run.say(f"stopped: {stop}") if run.root.exists() else print(f"stopped: {stop}")

@@ -600,3 +600,106 @@ def test_paths_a_session_names(tmp_path):
     codex = [{"type": "item.completed", "item": {"id": "a", "type": "command_execution",
                                                  "command": f"/bin/zsh -lc 'cat {home}/rag-framework/x'"}}]
     assert fd.touched(codex, folder, forbidden)["forbidden"] == 1
+
+
+def test_brace_lists_are_read_as_the_shell_reads_them():
+    home = Path.home()
+    folder = home / "sealed" / "reader"
+    forbidden = [home / "rag-framework", home / "sealed" / "writer"]
+
+    def of(command):
+        event = {"type": "item.completed", "item": {"id": "a", "type": "command_execution", "command": command}}
+        return fd.touched([event], folder, forbidden)
+
+    for command in ("head -n 5 documents/{a1,b2}/*.txt", "/bin/zsh -lc 'head -n 5 documents/{a1,a2,a3}/*.txt'",
+                    "cat documents/{a1,{b2,c3}}/*.txt", "cat documents/{a,b}/{c,d}/*.txt",
+                    'cat documents/{"a1","a2"}/*.txt', "cat documents/a[12]/*.txt", "cat documents/x{1..3}/*.txt",
+                    "echo a / b and/or {x}", 'python3 -c "print(10 / 2)"', "grep -r / documents",
+                    "cat documents/{a,b",
+                    'for d in documents/*; do cat "$d"/*.txt; done', "cat ${d}/*.txt", "ls $(pwd)/*.py",
+                    "cat documents/$(basename $f)/*.txt", "grep -c -e / x.txt", "sort -t / -k2 x"):
+        assert of(command)["forbidden"] == 0, command
+    for command in ("cat {documents,../writer}/x", "cat documents/{a,../../writer}/x",
+                    "cat documents/{a,b/../../../writer}", "head /*.txt", "cat documents/{a,b}/*.txt /*.txt",
+                    "ls /", "/bin/zsh -lc 'ls /'", "find / -name x", "cd / && ls", "ls {/,documents}",
+                    "grep -r foo /", "ls {~,documents}/x", "cat ${HOME}/rag-framework/x", "ls ..",
+                    "cat */../../writer/x", f'cat "$d"{home}/rag-framework/x',
+                    "cat $(ls /)/*.txt", 'python3 -c "import os; os.listdir(\'/\')"'):
+        assert of(command)["forbidden"] >= 1, command
+    for command in ("cat documents/{a,/etc}", "cat /{Users,etc}/x"):
+        assert of(command)["outside"] >= 1, command
+    glob = [{"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": "g", "name": "Glob", "input": {"pattern": "*", "path": "/"}}]}}]
+    assert fd.touched(glob, folder, forbidden)["forbidden"] == 1
+
+
+def _stopped_wrongly(box: Box, role: str, monkeypatch, old: bool) -> None:
+    """A run stopped at ``role``'s first session by a check that was mistaken;
+    ``old``: by the earlier driver, which kept nothing about the session."""
+    real = fd.touched
+
+    def mistaken(events, folder, forbidden):
+        found = real(events, folder, forbidden)
+        return found | {"forbidden": 7} if folder.name == role else found
+
+    monkeypatch.setattr(fd, "touched", mistaken)
+    assert fd.main(box.command()) == 1
+    monkeypatch.setattr(fd, "touched", real)
+    if old:
+        state = box.state()
+        state.pop("stopped")
+        (box.root / "private" / "state.json").write_text(json.dumps(state))
+
+
+def _recheck(box: Box) -> tuple[int, str]:
+    out = subprocess.run([sys.executable, str(_EB2 / "formal_driver.py"), *box.command(), "--recheck"],
+                         capture_output=True, text=True, timeout=600)
+    _nothing_told(out.stdout + out.stderr)
+    return out.returncode, out.stdout
+
+
+@pytest.mark.parametrize("role,old", [("reader", True), ("reviewer", True), ("writer", True), ("reader", False)])
+def test_a_wrong_stop_is_judged_again_and_the_run_goes_on(box, monkeypatch, role, old):
+    _stopped_wrongly(box, role, monkeypatch, old)
+    assert box.run()[0] == 1
+    calls = len(box.calls(role))
+    code, said = _recheck(box)
+    assert code == 0 and "forbidden: 0; protected files changed: 0" in said and "the stop is lifted" in said, said
+    assert box.state()["rechecks"][-1]["lifted"] and box.state()["poisoned"] is None
+    assert "recheck of session" in (box.root / "log.txt").read_text()
+    assert len(box.calls(role)) == calls  # judging starts no session
+    code, said = box.run()
+    assert code == 0 and "passed: the set is made" in said, said
+
+
+def test_a_stop_for_a_real_read_or_a_changed_file_stays(box, monkeypatch):
+    assert _recheck(box)[0] == 1  # nothing started
+    box.scenario({"leak_reader": True})
+    assert box.run()[0] == 1
+    code, said = _recheck(box)
+    assert code == 1 and "forbidden: 1" in said and "the stop stays" in said
+    assert box.state()["poisoned"] and box.run()[0] == 1
+
+
+@pytest.mark.parametrize("damage", ["document", "brief", "logged", "kept"])
+def test_recheck_refuses_when_a_protected_file_changed(box, monkeypatch, damage):
+    _stopped_wrongly(box, "reader", monkeypatch, old=damage != "kept")
+    if damage in ("document", "kept"):
+        path = next((box.root / "reader" / "documents").rglob("*.txt"))
+        path.write_text(path.read_text() + " more")
+    elif damage == "brief":
+        (box.root / "reader" / "READ_BRIEF.md").write_text("other")
+    else:  # the earlier driver saw a change at the time, even if it is undone now
+        log = box.root / "log.txt"
+        log.write_text(log.read_text().replace("protected files changed: 0", "protected files changed: 1"))
+    code, said = _recheck(box)
+    assert code == 1 and "protected files changed: 1" in said and "the stop stays" in said, said
+
+
+def test_a_stop_over_a_changed_file_is_not_about_a_path(box):
+    run = fd.Run(fd.parse(box.command()))
+    run.open()
+    run.state["poisoned"] = "a session changed a file it may not write"
+    with pytest.raises(fd.Stop, match="it stays"):
+        run.recheck()
+    run.lock.close()

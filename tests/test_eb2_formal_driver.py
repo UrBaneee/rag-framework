@@ -28,6 +28,7 @@ sys.path.insert(0, str(_TESTS.parent / "scripts"))
 import check_corpus as cc  # noqa: E402
 import eb2_corpus_hash as ch  # noqa: E402
 import formal_driver as fd  # noqa: E402
+import render_base as rb  # noqa: E402
 
 SUBSET, BACKGROUND = "s19,s24,s61,s62,s74", "6"
 SECRET = "Quexalbo Rule for the North region, doc_1234, s61, 2022-10"
@@ -234,9 +235,22 @@ finish()
 '''
 
 
+def _need_pinned_renderer() -> None:
+    """Skip when the sibling repository the plan is rendered from is not there (CI
+    checks out this one alone). Anything else wrong with it is left to fail."""
+    repo, ref = rb.render_v2.DEFAULT_MAEDA_REPO, rb.render_v2.PINNED_RENDERER_REF
+    if not repo.exists():
+        pytest.skip(f"needs the MAEDA repository at {repo}")
+    found = subprocess.run(["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                           capture_output=True)
+    if found.returncode == 1:  # 1: no such commit; other codes are failures of another kind
+        pytest.skip(f"needs commit {ref} of the MAEDA repository at {repo}")
+
+
 @pytest.fixture(scope="module")
 def planned(tmp_path_factory):
     """One rendered plan of a published seed, copied into each test's folder."""
+    _need_pinned_renderer()
     out = tmp_path_factory.mktemp("plan") / "plan"
     done = subprocess.run([sys.executable, str(_EB2 / "event_slots.py"), "--split", "test", "--seed", "1",
                            "--table-seed", "1001", "--out", str(out)], capture_output=True, text=True)
@@ -594,7 +608,7 @@ def test_paths_a_session_names(tmp_path):
     fine = calls("python3 check_corpus.py --status", f"cat {folder}/BRIEF.md > /dev/null", "echo 9/20 and / or ...")
     assert fine["forbidden"] == 0
     for command in ("cat ../plan/plan.json", "ls ~", f"grep -r x {home}", "cat $HOME/rag-framework/README.md",
-                    "python3 -c \"open('/Users/' 'x')\"", "find .. -name '*.json'"):
+                    f"python3 -c \"open('{home.parent}/' 'x')\"", "find .. -name '*.json'"):
         assert calls(command)["forbidden"] == 1, command
     assert calls("cat ../plan/plan.json", refused=["0"]) == {"outside": 1, "blocked": 1, "forbidden": 0}
     codex = [{"type": "item.completed", "item": {"id": "a", "type": "command_execution",

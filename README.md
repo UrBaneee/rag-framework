@@ -24,6 +24,41 @@ A modular, pluggable Retrieval-Augmented Generation (RAG) framework with hybrid 
 
 ---
 
+## Version 2: retrieval that an agent drives (2026-12-28)
+
+[MAEDA](https://github.com/UrBaneee/MAEDA), a separate agent that answers questions about
+business data, uses this server to find the reasons behind changes. In version 2 (V2) it
+decides what to search for and read. Changes here since V1:
+
+- **Two new MCP tools.** `search_documents` returns passages labelled with the regions and
+  dates their document applies to, can filter by both, and can skip passages already seen.
+  `read_chunks` reads chosen passages and names their neighbours.
+- Both only read a prepared, labelled index. A search has a 12-second
+  deadline, and retrieval errors say whether to retry.
+- `search_documents` considers more candidates than it returns (sizes in
+  `configs/settings.yaml`). `retrieve` and `retrieve_with_metadata` keep their response
+  format and V1 pool sizes.
+
+**Practice questions.** `eval/fixtures/eventbench2/dev*` holds questions about changes in
+synthetic sales data, with invented business documents and the answers. Being public, they
+cannot serve as a test. The formal 100-question set is not here.
+
+**What the formal run says about retrieval** (all answers by Claude Haiku 5.5; each
+question answered 3 times):
+
+- Plans changed several times: V2 was correct in 60 of 150 runs. Where the final change
+  took effect, it always retrieved at least one needed document, though usually not all.
+- "Indirect" reasons, written in internal codes that need a separate lookup document: 0 of
+  69. It never retrieved the needed document. The cause has not been checked; one suspect
+  is that a date filter drops documents without dates, as these are.
+
+On questions asking why a given region changed in a given month, V2 was right more often
+than V1 (117 against 9 of 240 runs), with no evidence of a difference when the change had
+to be found first (17 against 19 of 60). The whole system differs and the data is synthetic,
+so this does not measure retrieval alone; see [MAEDA](https://github.com/UrBaneee/MAEDA).
+
+---
+
 ## Why this project exists
 
 Most RAG tutorials wire together a vector store and an LLM call and stop there.
@@ -387,6 +422,8 @@ The MCP server exposes the RAG pipeline as tools that Claude (or any MCP-compati
 | `list_collections` | List all document collections and their sizes |
 | `rag.eval.run` | Run an evaluation suite |
 | `rag.sync_source` | Sync documents from an external connector |
+
+> Version 2 adds `search_documents` and `read_chunks`; see [the Version 2 section](#version-2-retrieval-that-an-agent-drives-2026-12-28).
 
 ### Starting the MCP server
 

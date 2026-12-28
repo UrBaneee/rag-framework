@@ -20,6 +20,10 @@ service charges. ``--dry-run`` checks the code and the corpus, prints the upper
 bound and stops: no key is read, nothing is created or sent. The
 pipeline asks for each document's vectors twice; they are sent once.
 
+Documents that share a whole (tiny) chunk share its id. The store keeps one
+copy; so, after ingestion, does BM25 (``drop_repeated_entries``), in both
+systems. The receipt's ``keyword_repeats`` counts what was dropped.
+
 ``--out`` must not exist. It gets ``rag.db``, ``indexes/`` and
 ``index_receipt.json`` (hashes and counts only). A failed run leaves a receipt
 with ``"complete": false``; remove the directory before another attempt.
@@ -183,7 +187,39 @@ def check_imports(root: Path) -> None:
         raise SystemExit(f"rag is not imported from the chosen root: {outside[:3]}")
 
 
-def ingest(system: str, corpus: Path, labels: Path, out: Path, names: list[str], meter: Meter) -> None:
+def drop_repeated_entries(db_path: str, bm25) -> dict:
+    """Leave the keyword index one entry for each chunk id, as the store has.
+
+    A chunk id is a hash of the chunk's text blocks, so documents that share a
+    whole chunk share its id. The store and the vector index keep the last one
+    written; BM25 keeps all, and v2 refuses to open such an index. An id is
+    repaired only if every copy has the stored chunk's text: the copy of the
+    stored chunk's document stays. Anything else is left for the check to fail.
+    """
+    with closing(sqlite3.connect(db_path)) as conn:
+        stored = {row[0]: row[1:] for row in
+                  conn.execute("SELECT chunk_id, doc_id, stable_text, display_text FROM chunks")}
+    chunks = bm25._chunks  # neither version has a public way to remove one copy
+    positions: dict[str, list[int]] = {}
+    for i, chunk in enumerate(chunks):
+        positions.setdefault(chunk.chunk_id, []).append(i)
+    dropped: set[int] = set()
+    for chunk_id, copies in positions.items():
+        if len(copies) < 2 or chunk_id not in stored:
+            continue
+        doc_id, *texts = stored[chunk_id]
+        own = [i for i in copies if chunks[i].doc_id == doc_id]
+        if own and all([chunks[i].stable_text, chunks[i].display_text] == texts for i in copies):
+            dropped.update(i for i in copies if i != own[-1])
+    documents = len({chunks[i].doc_id for i in dropped})
+    if dropped:
+        bm25._chunks = [c for i, c in enumerate(chunks) if i not in dropped]
+        bm25.rebuild()  # the statistics, the way this version computes them
+    return {"entries_dropped": len(dropped), "documents": documents}
+
+
+def ingest(system: str, corpus: Path, labels: Path, out: Path, names: list[str], meter: Meter) -> dict:
+    """Returns what ``drop_repeated_entries`` did."""
     from rag.infra.indexes.index_manager import IndexManager
     from rag.infra.stores.docstore_sqlite import SQLiteDocStore
     from rag.infra.stores.tracestore_sqlite import SQLiteTraceStore
@@ -204,6 +240,7 @@ def ingest(system: str, corpus: Path, labels: Path, out: Path, names: list[str],
         if result.error or result.skipped or result.status != "ok" or not result.chunk_count:
             raise SystemExit(f"stopped at document {number}: ingest status {result.status}")
     pipeline.end_batch()
+    repeats = drop_repeated_entries(db_path, manager.bm25)
     manager.save()
     if system == "v2":
         from rag.infra.stores.docstore_readonly import freeze_docstore
@@ -215,6 +252,7 @@ def ingest(system: str, corpus: Path, labels: Path, out: Path, names: list[str],
             busy, _, _ = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
         if busy:
             raise SystemExit("the document store is still in use")
+    return repeats
 
 
 def main(argv=None, sender=None) -> int:
@@ -273,7 +311,7 @@ def main(argv=None, sender=None) -> int:
         "service": args.base_url.split("//")[-1].split("/")[0],
     }
     try:
-        ingest(args.system, corpus, args.labels, out, names, meter)
+        receipt["keyword_repeats"] = ingest(args.system, corpus, args.labels, out, names, meter)
         check_imports(root)
         receipt["recipe"]["tokenizer_sha256"] = ch.file_sha256(root / "rag/infra/indexes/bm25_local.py")
         receipt["index"] = ch.index_digests(out / "rag.db", out / "indexes", documents)
